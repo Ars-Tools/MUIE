@@ -7,8 +7,8 @@ description: Modular target rules, unprefixed naming conventions, Swift 6 concur
 ## 1. Modular Package Design & Naming (No Umbrella, No `MU` Prefix)
 - Do **not** create an umbrella `MUIE/MUIE` target. Keep targets granular so synth/AUv3 apps import only what they use:
   - `Style` (`Style/Sources`) — `Theme`, `SurfaceStyle`, `AccentRole`, `.instrumentTheme(_:)`, `ValueMapping`, `AUParameterStore`, `AUParameterSlot`
-  - `Controls` (`Controls/Sources`) — single-parameter interactive widgets (`Knob`, `Slider`, `Pedal`, `Wheel`, `TabButton`, `PushButton`, `SignalMeter`)
-  - `Panels` (`Panels/{Sources,Tests}`) — containers & 2D parameter editors (`Panel`, `XYNode`, `XYPad`, `BodeBandHandle`, `BodePlotView`)
+  - `Controls` (`Controls/Sources`) — single-parameter interactive widgets (`Knob`, `Slider`, `Pedal`, `Wheel`, `TabButton`, `PushButton`, `MenuLabel`, `SignalMeter`)
+  - `Panels` (`Panels/{Sources,Tests}`) — containers, keyboards & 2D editors (`Panel`, `Keyboard`, `KeyboardLayout`, `KeySlot`, `KeyCurveEditor`, `CabinetCheekblock`, `XYNode`, `XYPad`, `BodeBandHandle`, `BodePlotView`)
   - `Visualizers` (`Visualizers/{Sources,Tests}`) — Metal-accelerated `WaveformView`, `SpectrumView`, `SpectrogramView`, `SpectrogramColormap`, and lock-free `AudioTap` (`Visualizers.metal`)
 - **Never prefix type, protocol, modifier, shader, or file names with `MU`, `MUI`, or `MUIE`**: the package/module namespace already scopes them (e.g., `Knob`, `Slider`, `Panel`, `WaveformView`).
 - Always follow `<TargetName>/{Sources,Tests}` directory structure with `swift-tools-version: 6.4` and `.enableUpcomingFeature("ApproachableConcurrency")`.

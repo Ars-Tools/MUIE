@@ -38,7 +38,7 @@ public struct Knob: View {
         self.label = label
         self._value = value
         self.mapping = .linear(range)
-        self.defaultValue = defaultValue ?? range.lowerBound
+        self.defaultValue = defaultValue ?? value.wrappedValue
         self.valueString = valueString
         self.accent = accent
         self.accentRole = accentRole
@@ -236,6 +236,7 @@ public struct Slider: View {
     public let range: ClosedRange<Double>
     public let valueText: String
     public var accent: Color?
+    public var accentRole: AccentRole
     public var onBeginEdit: (() -> Void)?
     public var onEndEdit: (() -> Void)?
 
@@ -247,6 +248,7 @@ public struct Slider: View {
         range: ClosedRange<Double>,
         valueText: String,
         accent: Color? = nil,
+        accentRole: AccentRole = .primary,
         onBeginEdit: (() -> Void)? = nil,
         onEndEdit: (() -> Void)? = nil
     ) {
@@ -255,13 +257,39 @@ public struct Slider: View {
         self.range = range
         self.valueText = valueText
         self.accent = accent
+        self.accentRole = accentRole
         self.onBeginEdit = onBeginEdit
         self.onEndEdit = onEndEdit
     }
 
+    @MainActor
+    public init(
+        slot: AUParameterSlot,
+        title: String? = nil,
+        accent: Color? = nil,
+        accentRole: AccentRole = .primary,
+        onBeginEdit: (() -> Void)? = nil,
+        onEndEdit: (() -> Void)? = nil
+    ) {
+        self.title = title ?? slot.displayName
+        self._value = slot.binding()
+        self.range = slot.range
+        self.valueText = slot.formattedString()
+        self.accent = accent
+        self.accentRole = accentRole
+        self.onBeginEdit = {
+            slot.beginTouch()
+            onBeginEdit?()
+        }
+        self.onEndEdit = {
+            slot.endTouch()
+            onEndEdit?()
+        }
+    }
+
     public var body: some View {
         let s = theme.surface
-        let tintColor = accent ?? s.primaryAccent
+        let tintColor = accent ?? s.color(for: accentRole)
         VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Text(title)
@@ -361,6 +389,7 @@ public struct PushButton: View {
     public let title: String
     public var icon: String?
     public var accent: Color?
+    public var accentRole: AccentRole
     public var prominent: Bool
     public var disabled: Bool
     public let action: () -> Void
@@ -371,6 +400,7 @@ public struct PushButton: View {
         _ title: String,
         icon: String? = nil,
         accent: Color? = nil,
+        accentRole: AccentRole = .primary,
         prominent: Bool = false,
         disabled: Bool = false,
         action: @escaping () -> Void
@@ -378,6 +408,7 @@ public struct PushButton: View {
         self.title = title
         self.icon = icon
         self.accent = accent
+        self.accentRole = accentRole
         self.prominent = prominent
         self.disabled = disabled
         self.action = action
@@ -385,7 +416,7 @@ public struct PushButton: View {
 
     public var body: some View {
         let s = theme.surface
-        let activeAccent = accent ?? s.primaryAccent
+        let activeAccent = accent ?? s.color(for: accentRole)
         SwiftUI.Button(action: action) {
             HStack(spacing: 4) {
                 if let icon {
@@ -434,6 +465,54 @@ public struct PushButton: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+    }
+}
+
+public struct MenuLabel: View {
+    public let text: String
+    public var icon: String?
+    public var accent: Color?
+    public var accentRole: AccentRole
+
+    @Environment(\.instrumentTheme) private var theme
+
+    public init(
+        _ text: String,
+        icon: String? = nil,
+        accent: Color? = nil,
+        accentRole: AccentRole = .primary
+    ) {
+        self.text = text
+        self.icon = icon
+        self.accent = accent
+        self.accentRole = accentRole
+    }
+
+    public var body: some View {
+        let s = theme.surface
+        let activeAccent = accent ?? s.color(for: accentRole)
+        HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(activeAccent)
+            }
+            Text(text)
+                .font(.system(size: 9.5, weight: .semibold, design: s.labelFontDesign))
+                .foregroundStyle(s.primaryText.opacity(0.92))
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(activeAccent)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .background(s.recessedWell, in: RoundedRectangle(cornerRadius: s.controlCornerRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: s.controlCornerRadius)
+                .strokeBorder(activeAccent.opacity(0.36), lineWidth: 0.75)
+        )
     }
 }
 

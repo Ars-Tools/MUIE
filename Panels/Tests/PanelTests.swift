@@ -113,5 +113,40 @@ struct PanelTests {
         let renderer = ImageRenderer(content: sampleView)
         renderer.scale = 2.0
         #expect(renderer.cgImage != nil)
+
+        // Verify 88-Key Virtual Keyboard & 1:1 KeyCurveEditor Horizontal Slot Parity
+        let kbSlots = KeyboardLayout.computeSlots(size: CGSize(width: 1200, height: 118), midiRange: 21...108)
+        let curveSlots = KeyboardLayout.computeSlots(size: CGSize(width: 1200, height: 160), midiRange: 21...108, topInset: 0)
+        #expect(kbSlots.count == 88 && curveSlots.count == 88)
+        for i in 0..<88 {
+            #expect(abs(kbSlots[i].midX - curveSlots[i].midX) < 1.0e-5)
+            #expect(KeyboardLayout.hitTestColumn(atX: curveSlots[i].midX, slots: curveSlots)?.keyIndex == i)
+        }
+
+        let deckView = VStack(spacing: 0) {
+            MenuLabel("Preset", icon: "waveform")
+            KeyCurveEditor(
+                midiRange: 21...108,
+                selectedKeyIndex: 39,
+                hudTitle: "Tension [N]",
+                hudSummary: "C4: 720 N",
+                normalizedValueForKey: { Double($0) / 87.0 },
+                onPaintKey: { _, _ in }
+            )
+            .frame(height: 90)
+            Keyboard(
+                midiRange: 21...108,
+                selectedKeyIndex: 39,
+                onNoteOn: { _, _ in },
+                onNoteOff: { _ in }
+            )
+            .frame(height: 110)
+        }
+        .instrumentTheme(StudioDarkTheme())
+        .frame(width: 900, height: 230)
+
+        let kbRenderer = ImageRenderer(content: deckView)
+        kbRenderer.scale = 2.0
+        #expect(kbRenderer.cgImage != nil)
     }
 }

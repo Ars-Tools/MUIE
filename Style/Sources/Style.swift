@@ -47,6 +47,10 @@ public struct SurfaceStyle: Sendable {
     public var pedalIdleTop: Color
     public var pedalIdleBottom: Color
 
+    public var keybedFeltRail: Color
+    public var cabinetCheekTop: Color
+    public var cabinetCheekBottom: Color
+
     public var panelCornerRadius: CGFloat
     public var controlCornerRadius: CGFloat
     public var headerFontDesign: Font.Design
@@ -77,6 +81,9 @@ public struct SurfaceStyle: Sendable {
         pedalActiveBottom: Color,
         pedalIdleTop: Color,
         pedalIdleBottom: Color,
+        keybedFeltRail: Color = Color(red: 0.50, green: 0.08, blue: 0.11),
+        cabinetCheekTop: Color = Color(red: 0.18, green: 0.19, blue: 0.22),
+        cabinetCheekBottom: Color = Color(red: 0.08, green: 0.09, blue: 0.11),
         panelCornerRadius: CGFloat = 8,
         controlCornerRadius: CGFloat = 5,
         headerFontDesign: Font.Design = .rounded,
@@ -106,6 +113,9 @@ public struct SurfaceStyle: Sendable {
         self.pedalActiveBottom = pedalActiveBottom
         self.pedalIdleTop = pedalIdleTop
         self.pedalIdleBottom = pedalIdleBottom
+        self.keybedFeltRail = keybedFeltRail
+        self.cabinetCheekTop = cabinetCheekTop
+        self.cabinetCheekBottom = cabinetCheekBottom
         self.panelCornerRadius = panelCornerRadius
         self.controlCornerRadius = controlCornerRadius
         self.headerFontDesign = headerFontDesign

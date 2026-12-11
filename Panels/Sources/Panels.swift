@@ -18,7 +18,7 @@ public struct Panel<Content: View>: View {
     @Environment(\.instrumentTheme) private var theme
 
     public init(
-        title: String,
+        title: String = "",
         accent: Color? = nil,
         accentRole: AccentRole = .primary,
         @ViewBuilder content: () -> Content
