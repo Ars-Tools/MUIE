@@ -283,6 +283,7 @@ public struct BodeBandHandle: Identifiable, Equatable, Sendable {
     public var frequencyHz: Double
     public var gainDB: Double
     public var isEnabled: Bool
+    public var isSelected: Bool
     public var accentRole: AccentRole
 
     public init(
@@ -291,6 +292,7 @@ public struct BodeBandHandle: Identifiable, Equatable, Sendable {
         frequencyHz: Double,
         gainDB: Double,
         isEnabled: Bool = true,
+        isSelected: Bool = false,
         accentRole: AccentRole = .primary
     ) {
         self.id = id
@@ -298,6 +300,7 @@ public struct BodeBandHandle: Identifiable, Equatable, Sendable {
         self.frequencyHz = frequencyHz
         self.gainDB = gainDB
         self.isEnabled = isEnabled
+        self.isSelected = isSelected
         self.accentRole = accentRole
     }
 }
@@ -307,6 +310,7 @@ public struct BodePlotView: View {
     @Binding public var handles: [BodeBandHandle]
     public var dbRange: ClosedRange<Double>
     public var freqRange: ClosedRange<Double>
+    public var onSelectHandle: ((Int) -> Void)?
     public var onBeginEdit: (() -> Void)?
     public var onEndEdit: (() -> Void)?
 
@@ -318,6 +322,7 @@ public struct BodePlotView: View {
         handles: Binding<[BodeBandHandle]>,
         dbRange: ClosedRange<Double> = -18.0...18.0,
         freqRange: ClosedRange<Double> = 20.0...20_000.0,
+        onSelectHandle: ((Int) -> Void)? = nil,
         onBeginEdit: (() -> Void)? = nil,
         onEndEdit: (() -> Void)? = nil
     ) {
@@ -325,6 +330,7 @@ public struct BodePlotView: View {
         self._handles = handles
         self.dbRange = dbRange
         self.freqRange = freqRange
+        self.onSelectHandle = onSelectHandle
         self.onBeginEdit = onBeginEdit
         self.onEndEdit = onEndEdit
     }
@@ -377,17 +383,38 @@ public struct BodePlotView: View {
                     context.stroke(curve, with: .color(s.highlightBright), lineWidth: 1.6)
                 }
 
-                for h in handles where h.isEnabled {
+                for h in handles {
                     let x = CGFloat(freqMap.toNormalized(h.frequencyHz)) * size.width
                     let y = (1.0 - CGFloat(dbMap.toNormalized(h.gainDB))) * size.height
                     let col = s.color(for: h.accentRole)
-                    let core = CGRect(x: x - 6, y: y - 6, width: 12, height: 12)
-                    context.fill(Path(ellipseIn: core), with: .color(col))
-                    context.draw(
-                        Text(h.label).font(.system(size: 7.5, weight: .bold)).foregroundStyle(.black),
-                        at: CGPoint(x: x, y: y),
-                        anchor: .center
-                    )
+
+                    if h.isSelected {
+                        let halo = CGRect(x: x - 10.5, y: y - 10.5, width: 21, height: 21)
+                        context.fill(Path(ellipseIn: halo), with: .color(col.opacity(0.22)))
+                        context.stroke(Path(ellipseIn: halo), with: .color(col.opacity(0.90)), lineWidth: 1.1)
+                    }
+
+                    let core = CGRect(x: x - 6.5, y: y - 6.5, width: 13, height: 13)
+                    if h.isEnabled {
+                        context.fill(Path(ellipseIn: core), with: .color(col))
+                        context.draw(
+                            Text(h.label).font(.system(size: 8, weight: .bold)).foregroundStyle(.black),
+                            at: CGPoint(x: x, y: y),
+                            anchor: .center
+                        )
+                    } else {
+                        context.fill(Path(ellipseIn: core), with: .color(s.recessedWell.opacity(0.92)))
+                        context.stroke(
+                            Path(ellipseIn: core),
+                            with: .color(col.opacity(0.55)),
+                            style: StrokeStyle(lineWidth: 1.1, dash: [2, 1.5])
+                        )
+                        context.draw(
+                            Text(h.label).font(.system(size: 8, weight: .bold)).foregroundStyle(col.opacity(0.78)),
+                            at: CGPoint(x: x, y: y),
+                            anchor: .center
+                        )
+                    }
                 }
             }
             .gesture(
@@ -398,7 +425,7 @@ public struct BodePlotView: View {
                             onBeginEdit?()
                             var best: Int?
                             var bestD = CGFloat.greatestFiniteMagnitude
-                            for (idx, h) in handles.enumerated() where h.isEnabled {
+                            for (idx, h) in handles.enumerated() {
                                 let x = CGFloat(freqMap.toNormalized(h.frequencyHz)) * geo.size.width
                                 let y = (1.0 - CGFloat(dbMap.toNormalized(h.gainDB))) * geo.size.height
                                 let d = hypot(val.startLocation.x - x, val.startLocation.y - y)
@@ -408,8 +435,15 @@ public struct BodePlotView: View {
                                 }
                             }
                             activeHandleIdx = best
+                            if let best {
+                                onSelectHandle?(best)
+                            }
                         }
                         if let idx = activeHandleIdx, handles.indices.contains(idx) {
+                            let dragDist = hypot(val.translation.width, val.translation.height)
+                            if dragDist > 2.5 && !handles[idx].isEnabled {
+                                handles[idx].isEnabled = true
+                            }
                             let ux = Double(max(0.0, min(1.0, val.location.x / max(1.0, geo.size.width))))
                             let uy = 1.0 - Double(max(0.0, min(1.0, val.location.y / max(1.0, geo.size.height))))
                             handles[idx].frequencyHz = freqMap.fromNormalized(ux)
