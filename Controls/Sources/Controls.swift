@@ -228,12 +228,13 @@ public struct Knob: View {
     }
 }
 
-// MARK: - Labeled Horizontal Slider
+// MARK: - Labeled & Inline Pure-SwiftUI Hardware Fader (Zero AppKit NSSlider Layer Leaks)
 
 public struct Slider: View {
     public let title: String
     @Binding public var value: Double
     public let range: ClosedRange<Double>
+    public let defaultValue: Double
     public let valueText: String
     public var accent: Color?
     public var accentRole: AccentRole
@@ -241,11 +242,13 @@ public struct Slider: View {
     public var onEndEdit: (() -> Void)?
 
     @Environment(\.instrumentTheme) private var theme
+    @State private var isDragging = false
 
     public init(
         title: String,
         value: Binding<Double>,
         range: ClosedRange<Double>,
+        defaultValue: Double? = nil,
         valueText: String,
         accent: Color? = nil,
         accentRole: AccentRole = .primary,
@@ -255,11 +258,41 @@ public struct Slider: View {
         self.title = title
         self._value = value
         self.range = range
+        if let defaultValue {
+            self.defaultValue = defaultValue
+        } else if range.lowerBound < 0.0 && range.upperBound > 0.0 {
+            self.defaultValue = 0.0
+        } else {
+            self.defaultValue = value.wrappedValue
+        }
         self.valueText = valueText
         self.accent = accent
         self.accentRole = accentRole
         self.onBeginEdit = onBeginEdit
         self.onEndEdit = onEndEdit
+    }
+
+    /// Compact inline track-only initializer (no header row)
+    public init(
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        defaultValue: Double? = nil,
+        accent: Color? = nil,
+        accentRole: AccentRole = .primary,
+        onBeginEdit: (() -> Void)? = nil,
+        onEndEdit: (() -> Void)? = nil
+    ) {
+        self.init(
+            title: "",
+            value: value,
+            range: range,
+            defaultValue: defaultValue,
+            valueText: "",
+            accent: accent,
+            accentRole: accentRole,
+            onBeginEdit: onBeginEdit,
+            onEndEdit: onEndEdit
+        )
     }
 
     @MainActor
@@ -274,6 +307,7 @@ public struct Slider: View {
         self.title = title ?? slot.displayName
         self._value = slot.binding()
         self.range = slot.range
+        self.defaultValue = slot.defaultValue
         self.valueText = slot.formattedString()
         self.accent = accent
         self.accentRole = accentRole
@@ -287,30 +321,124 @@ public struct Slider: View {
         }
     }
 
+    private var normalized: Double {
+        let span = max(1.0e-12, range.upperBound - range.lowerBound)
+        return min(1.0, max(0.0, (value - range.lowerBound) / span))
+    }
+
+    private var zeroNormalized: Double {
+        let span = max(1.0e-12, range.upperBound - range.lowerBound)
+        return min(1.0, max(0.0, (0.0 - range.lowerBound) / span))
+    }
+
     public var body: some View {
         let s = theme.surface
         let tintColor = accent ?? s.color(for: accentRole)
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 10.5, design: s.labelFontDesign))
-                    .foregroundStyle(s.primaryText.opacity(0.85))
-                    .lineLimit(1)
-                Spacer()
-                Text(valueText)
-                    .font(.system(size: 10, weight: .semibold, design: s.readoutFontDesign))
-                    .foregroundStyle(s.highlightBright)
-                    .lineLimit(1)
-            }
-            SwiftUI.Slider(
-                value: $value,
-                in: range,
-                onEditingChanged: { editing in
-                    if editing { onBeginEdit?() } else { onEndEdit?() }
+        let isBipolarZero = (range.lowerBound < 0.0 && range.upperBound > 0.0 && abs(defaultValue) < 1.0e-6)
+        let showsHeader = !title.isEmpty || !valueText.isEmpty
+
+        VStack(alignment: .leading, spacing: showsHeader ? 3 : 0) {
+            if showsHeader {
+                HStack {
+                    Text(title)
+                        .font(.system(size: 10.5, design: s.labelFontDesign))
+                        .foregroundStyle(s.primaryText.opacity(0.85))
+                        .lineLimit(1)
+                    Spacer()
+                    Text(valueText)
+                        .font(.system(size: 10, weight: .semibold, design: s.readoutFontDesign))
+                        .foregroundStyle(s.highlightBright)
+                        .lineLimit(1)
                 }
-            )
-            .tint(tintColor)
-            .controlSize(.small)
+            }
+
+            GeometryReader { geo in
+                let w = max(16.0, geo.size.width)
+                let h = max(14.0, geo.size.height)
+                let thumbW: CGFloat = min(16.0, max(10.0, w * 0.22))
+                let thumbH: CGFloat = min(13.0, h - 2.0)
+                let trackH: CGFloat = 5.0
+                let travel = max(1.0, w - thumbW)
+                let u = CGFloat(normalized)
+                let thumbCenterX = thumbW * 0.5 + u * travel
+                let midY = h * 0.5
+
+                Canvas { context, _ in
+                    let trackRect = CGRect(x: 1.0, y: midY - trackH * 0.5, width: max(2.0, w - 2.0), height: trackH)
+                    let trackPath = Path(roundedRect: trackRect, cornerRadius: trackH * 0.5)
+                    context.fill(trackPath, with: .color(s.recessedWell))
+                    context.stroke(trackPath, with: .color(s.borderHairline), lineWidth: 0.7)
+
+                    if isBipolarZero {
+                        let zeroX = thumbW * 0.5 + CGFloat(zeroNormalized) * travel
+                        let x0 = min(zeroX, thumbCenterX)
+                        let x1 = max(zeroX, thumbCenterX)
+                        if x1 - x0 > 0.8 {
+                            let fillRect = CGRect(x: x0, y: midY - (trackH - 1.4) * 0.5, width: x1 - x0, height: trackH - 1.4)
+                            context.fill(Path(roundedRect: fillRect, cornerRadius: 2.0), with: .color(tintColor.opacity(0.82)))
+                        }
+                        let tickRect = CGRect(x: zeroX - 0.5, y: midY - trackH * 0.9, width: 1.0, height: trackH * 1.8)
+                        context.fill(Path(tickRect), with: .color(s.primaryAccent.opacity(0.55)))
+                    } else {
+                        let fillW = max(0.0, thumbCenterX - 1.5)
+                        if fillW > 1.0 {
+                            let fillRect = CGRect(x: 1.5, y: midY - (trackH - 1.4) * 0.5, width: fillW, height: trackH - 1.4)
+                            context.fill(Path(roundedRect: fillRect, cornerRadius: (trackH - 1.4) * 0.5), with: .color(tintColor.opacity(0.84)))
+                        }
+                    }
+
+                    let capRect = CGRect(
+                        x: thumbCenterX - thumbW * 0.5,
+                        y: midY - thumbH * 0.5,
+                        width: thumbW,
+                        height: thumbH
+                    )
+                    let capPath = Path(roundedRect: capRect, cornerRadius: 3.5)
+                    context.fill(
+                        capPath,
+                        with: .linearGradient(
+                            Gradient(colors: [s.pedalActiveTop, s.pedalActiveMid, s.pedalActiveBottom]),
+                            startPoint: CGPoint(x: capRect.minX, y: capRect.minY),
+                            endPoint: CGPoint(x: capRect.minX, y: capRect.maxY)
+                        )
+                    )
+                    context.stroke(
+                        capPath,
+                        with: .color(isDragging ? tintColor : s.knobCapRim),
+                        lineWidth: isDragging ? 1.1 : 0.75
+                    )
+
+                    var notch = Path()
+                    notch.move(to: CGPoint(x: thumbCenterX, y: capRect.minY + 2.2))
+                    notch.addLine(to: CGPoint(x: thumbCenterX, y: capRect.maxY - 2.2))
+                    context.stroke(notch, with: .color(Color.black.opacity(0.65)), lineWidth: 1.1)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { gesture in
+                            if !isDragging {
+                                isDragging = true
+                                onBeginEdit?()
+                            }
+                            let rawU = Double((gesture.location.x - thumbW * 0.5) / travel)
+                            let clampedU = min(1.0, max(0.0, rawU))
+                            value = range.lowerBound + clampedU * (range.upperBound - range.lowerBound)
+                        }
+                        .onEnded { _ in
+                            if isDragging {
+                                isDragging = false
+                                onEndEdit?()
+                            }
+                        }
+                )
+                .onTapGesture(count: 2) {
+                    onBeginEdit?()
+                    value = min(range.upperBound, max(range.lowerBound, defaultValue))
+                    onEndEdit?()
+                }
+            }
+            .frame(height: 16)
         }
     }
 }
@@ -382,6 +510,7 @@ public struct TabButton: View {
             )
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
     }
 }
 
@@ -464,6 +593,7 @@ public struct PushButton: View {
             )
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
         .disabled(disabled)
     }
 }
