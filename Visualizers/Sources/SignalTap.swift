@@ -1,0 +1,185 @@
+//
+//  SignalTap.swift
+//  MUIE.Visualizers — Lock-Free Real-Time Audio Tap & Accelerate vDSP FFT Spectrum Engine
+//
+
+import Accelerate
+import Foundation
+
+public enum TriggerMode: Sendable, Equatable {
+    case freeRun
+    case risingZeroCrossing
+}
+
+public enum SpectrogramOrientation: Int32, Sendable, CaseIterable {
+    /// Time scrolls left-to-right (X = time, Y = log frequency 20 Hz .. 20 kHz)
+    case horizontalTimeX = 0
+    /// Waterfall scrolls top-to-bottom (X = log frequency 20 Hz .. 20 kHz, Y = time)
+    case verticalWaterfallY = 1
+}
+
+/// Lock-free Single-Producer / Multi-Consumer audio ring buffer + cached vDSP FFT analyzer.
+/// `pushMono` / `pushStereo` are 100% real-time safe (zero heap allocations, zero locks, zero ARC).
+public final class AudioTap: @unchecked Sendable {
+    public let capacity: Int
+    private let mask: Int
+    private let ringPtr: UnsafeMutablePointer<Float>
+    private let writeIndexPtr: UnsafeMutablePointer<Int64>
+
+    public let fftSize: Int
+    private let halfFFT: Int
+    private let log2n: vDSP_Length
+    private let fftSetup: FFTSetup?
+    private var hannWindow: [Float]
+    private var timeScratch: [Float]
+    private var splitReal: [Float]
+    private var splitImag: [Float]
+    private var magScratch: [Float]
+    private var smoothedDB: [Float]
+    private var peakHoldDB: [Float]
+
+    public init(capacityPowerOfTwo: Int = 32_768, fftSize: Int = 2_048) {
+        let cap = max(4_096, 1 << Int(ceil(log2(Double(max(4_096, capacityPowerOfTwo))))))
+        self.capacity = cap
+        self.mask = cap - 1
+        self.ringPtr = .allocate(capacity: cap)
+        self.ringPtr.initialize(repeating: 0.0, count: cap)
+        self.writeIndexPtr = .allocate(capacity: 1)
+        self.writeIndexPtr.initialize(to: 0)
+
+        let nFFT = max(256, 1 << Int(round(log2(Double(max(256, fftSize))))))
+        self.fftSize = nFFT
+        self.halfFFT = nFFT / 2
+        self.log2n = vDSP_Length(round(log2(Double(nFFT))))
+        self.fftSetup = vDSP_create_fftsetup(self.log2n, FFTRadix(kFFTRadix2))
+
+        var win = [Float](repeating: 0, count: nFFT)
+        vDSP_hann_window(&win, vDSP_Length(nFFT), Int32(vDSP_HANN_DENORM))
+        self.hannWindow = win
+        self.timeScratch = [Float](repeating: 0, count: nFFT)
+        self.splitReal = [Float](repeating: 0, count: nFFT / 2)
+        self.splitImag = [Float](repeating: 0, count: nFFT / 2)
+        self.magScratch = [Float](repeating: 0, count: nFFT / 2)
+        self.smoothedDB = [Float](repeating: -100.0, count: nFFT / 2)
+        self.peakHoldDB = [Float](repeating: -100.0, count: nFFT / 2)
+    }
+
+    deinit {
+        if let setup = fftSetup {
+            vDSP_destroy_fftsetup(setup)
+        }
+        ringPtr.deallocate()
+        writeIndexPtr.deallocate()
+    }
+
+    // MARK: - Real-Time Audio Thread Producers (Zero-Alloc, Lock-Free)
+
+    @inline(__always)
+    public func pushMono(_ samples: UnsafePointer<Float>, count: Int) {
+        guard count > 0 else { return }
+        var w = writeIndexPtr.pointee
+        for i in 0..<count {
+            ringPtr[Int(w) & mask] = samples[i]
+            w &+= 1
+        }
+        OSMemoryBarrier()
+        writeIndexPtr.pointee = w
+    }
+
+    @inline(__always)
+    public func pushStereo(left: UnsafePointer<Float>, right: UnsafePointer<Float>, count: Int) {
+        guard count > 0 else { return }
+        var w = writeIndexPtr.pointee
+        for i in 0..<count {
+            ringPtr[Int(w) & mask] = 0.5 * (left[i] + right[i])
+            w &+= 1
+        }
+        OSMemoryBarrier()
+        writeIndexPtr.pointee = w
+    }
+
+    // MARK: - UI / Metal Consumer Snapshots
+
+    public func copyWaveform(count frameCount: Int, trigger: TriggerMode = .risingZeroCrossing) -> [Float] {
+        let n = max(32, min(capacity / 2, frameCount))
+        var out = [Float](repeating: 0, count: n)
+        copyWaveform(into: &out, trigger: trigger)
+        return out
+    }
+
+    public func copyWaveform(into destination: inout [Float], trigger: TriggerMode = .risingZeroCrossing) {
+        let n = destination.count
+        guard n > 0 else { return }
+        OSMemoryBarrier()
+        let w = writeIndexPtr.pointee
+
+        if trigger == .freeRun {
+            let start = w - Int64(n)
+            for i in 0..<n {
+                destination[i] = ringPtr[Int(start + Int64(i)) & mask]
+            }
+            return
+        }
+
+        let searchSpan = min(n, 1_024)
+        let baseStart = w - Int64(n + searchSpan)
+        var triggerOffset = searchSpan
+        for offset in stride(from: searchSpan - 1, through: 1, by: -1) {
+            let s0 = ringPtr[Int(baseStart + Int64(offset - 1)) & mask]
+            let s1 = ringPtr[Int(baseStart + Int64(offset)) & mask]
+            if s0 <= 0.0 && s1 > 0.0 {
+                triggerOffset = offset - 1
+                break
+            }
+        }
+
+        let start = baseStart + Int64(triggerOffset)
+        for i in 0..<n {
+            destination[i] = ringPtr[Int(start + Int64(i)) & mask]
+        }
+    }
+
+    public func computeSpectrumDB(
+        smoothing: Float = 0.68,
+        peakDecayDBPerFrame: Float = 0.45
+    ) -> (liveDB: [Float], peakDB: [Float]) {
+        guard let setup = fftSetup else {
+            return (smoothedDB, peakHoldDB)
+        }
+
+        OSMemoryBarrier()
+        let w = writeIndexPtr.pointee
+        let start = w - Int64(fftSize)
+        for i in 0..<fftSize {
+            timeScratch[i] = ringPtr[Int(start + Int64(i)) & mask]
+        }
+
+        vDSP_vmul(timeScratch, 1, hannWindow, 1, &timeScratch, 1, vDSP_Length(fftSize))
+
+        splitReal.withUnsafeMutableBufferPointer { rBuf in
+            splitImag.withUnsafeMutableBufferPointer { iBuf in
+                var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
+                timeScratch.withUnsafeBytes { rawBytes in
+                    let cPtr = rawBytes.bindMemory(to: DSPComplex.self).baseAddress!
+                    vDSP_ctoz(cPtr, 2, &split, 1, vDSP_Length(halfFFT))
+                }
+                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
+                split.imagp[0] = 0.0
+                vDSP_zvmags(&split, 1, &magScratch, 1, vDSP_Length(halfFFT))
+            }
+        }
+
+        let normScale = powf(2.0 / Float(fftSize), 2.0)
+        let floorPower: Float = 1.0e-10
+        let alpha = max(0.0, min(0.96, smoothing))
+
+        for k in 0..<halfFFT {
+            let p = max(floorPower, magScratch[k] * normScale)
+            let db = max(-100.0, min(6.0, 10.0 * log10f(p)))
+            smoothedDB[k] = alpha * smoothedDB[k] + (1.0 - alpha) * db
+            peakHoldDB[k] = max(smoothedDB[k], peakHoldDB[k] - peakDecayDBPerFrame)
+        }
+
+        return (smoothedDB, peakHoldDB)
+    }
+}

@@ -1,0 +1,38 @@
+---
+description: Modular target rules, unprefixed naming conventions, Swift 6 concurrency invariants, and Metal/SwiftUI conventions for MUIE.
+---
+
+# MUIE Agent Handoff & Engineering Rules
+
+## 1. Modular Package Design & Naming (No Umbrella, No `MU` Prefix)
+- Do **not** create an umbrella `MUIE/MUIE` target. Keep targets granular so synth/AUv3 apps import only what they use:
+  - `Style` (`Style/Sources`) — `Theme`, `SurfaceStyle`, `AccentRole`, `.instrumentTheme(_:)`, `ValueMapping`, `AUParameterStore`, `AUParameterSlot`
+  - `Controls` (`Controls/Sources`) — single-parameter interactive widgets (`Knob`, `Slider`, `Pedal`, `Wheel`, `TabButton`, `PushButton`, `SignalMeter`)
+  - `Panels` (`Panels/{Sources,Tests}`) — containers & 2D parameter editors (`Panel`, `XYNode`, `XYPad`, `BodeBandHandle`, `BodePlotView`)
+  - `Visualizers` (`Visualizers/{Sources,Tests}`) — Metal-accelerated `WaveformView`, `SpectrumView`, `SpectrogramView`, `SpectrogramColormap`, and lock-free `AudioTap` (`Visualizers.metal`)
+- **Never prefix type, protocol, modifier, shader, or file names with `MU`, `MUI`, or `MUIE`**: the package/module namespace already scopes them (e.g., `Knob`, `Slider`, `Panel`, `WaveformView`).
+- Always follow `<TargetName>/{Sources,Tests}` directory structure with `swift-tools-version: 6.4` and `.enableUpcomingFeature("ApproachableConcurrency")`.
+
+## 2. Core Invariants
+
+1. **Master State in AUv3 & Swift 6 `AudioToolbox` Safety (`Style`)**:
+   - `AUParameterStore` uses **one single observer token** on the root `AUParameterTree`.
+   - Always register `tree.token(byAddingParameterObserver:)` inside a **`nonisolated static` helper** so Swift 6 never infers `@MainActor` isolation on the Objective-C callback block (which `AudioToolbox` invokes on a background queue).
+
+2. **Real-Time Audio Tap & Metal Visualizer Efficiency (`Visualizers`)**:
+   - `AudioTap.pushMono` and `AudioTap.pushStereo` are called from real-time `AUInternalRenderBlock` threads: keep them **100% lock-free, allocation-free, and ARC-free**.
+   - `SpectrogramView` uses a 2D `r32Float` ring texture uploading **only 1 scanline per frame** (`MTLRegionMake2D(0, writeRow, bins, 1)`) and scrolling via modulo row indexing in `Visualizers.metal`.
+   - Preserve `MetalVisualizerRenderer.renderOffscreenCGImage(width:height:)` so headless GPU unit tests in `VisualizerTests` can verify all Metal shaders without a window server.
+
+3. **Theme Separation & Typography (`Style` / `Controls` / `Panels`)**:
+   - Never hardcode instrument-specific colors inside `MUIE`; read all colors, corner radii, and font designs from `@Environment(\.instrumentTheme)`.
+   - All built-in UI strings must be **English-only**.
+   - Never call `.uppercased()` on strings containing SI/Greek symbols (`μ`, `ρ`, `β`).
+   - Keep `+12 pt` outer `Canvas` padding on `Knob` so 270° strokes never clip at bounding edges.
+
+## 3. Verification Commands
+```bash
+swift test --package-path /Users/Kota/Sites/Ars/MUIE
+swift test --package-path /Users/Kota/Sites/Ars/Forte
+```
+*(In sandboxed agent sessions, pass `--disable-sandbox --scratch-path /tmp/muie_build` / `/tmp/forte_build`.)*

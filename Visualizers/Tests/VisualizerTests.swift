@@ -1,0 +1,128 @@
+//
+//  VisualizerTests.swift
+//  MUIE VisualizerTests — Verification of Lock-Free AudioTap, vDSP FFT & Metal Waveform/Spectrum/Spectrogram
+//
+
+import CoreGraphics
+import Foundation
+import ImageIO
+import Metal
+import Style
+import Testing
+import UniformTypeIdentifiers
+import Visualizers
+
+@Suite("MUIE Metal Signal Visualizers Tests")
+struct VisualizerTests {
+
+    @Test("Lock-Free AudioTap Zero-Crossing Trigger & vDSP Hann FFT Peak Accuracy")
+    func audioTapAndSpectrumAccuracy() {
+        let sampleRate = 48_000.0
+        let tap = AudioTap(capacityPowerOfTwo: 16_384, fftSize: 2_048)
+
+        let count = 4_096
+        var samples = [Float](repeating: 0, count: count)
+        for n in 0..<count {
+            let t = Double(n) / sampleRate
+            samples[n] = Float(0.85 * sin(2.0 * .pi * 1_000.0 * t) + 0.25 * sin(2.0 * .pi * 4_000.0 * t))
+        }
+        samples.withUnsafeBufferPointer { buf in
+            tap.pushMono(buf.baseAddress!, count: count)
+        }
+
+        let wave = tap.copyWaveform(count: 512, trigger: .risingZeroCrossing)
+        #expect(wave.count == 512)
+        #expect(wave[0] <= 0.0 && wave[1] > 0.0)
+
+        let (liveDB, peakDB) = tap.computeSpectrumDB(smoothing: 0.0)
+        var maxBin = 0
+        var maxVal: Float = -200.0
+        for b in 1..<liveDB.count {
+            if liveDB[b] > maxVal {
+                maxVal = liveDB[b]
+                maxBin = b
+            }
+        }
+        #expect(abs(maxBin - 43) <= 1)
+        #expect(maxVal > -4.0 && maxVal <= 0.0)
+        #expect(peakDB[maxBin] >= liveDB[maxBin])
+    }
+
+    @Test("Offscreen Metal GPU Rendering of Waveform, FFT Spectrum, and 2D Spectrogram")
+    func offscreenMetalVisualizersRender() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            return
+        }
+
+        let tap = AudioTap(capacityPowerOfTwo: 16_384, fftSize: 2_048)
+        for frame in 0..<40 {
+            var block = [Float](repeating: 0, count: 512)
+            let sweep = 1.0 + 0.04 * Double(frame)
+            for n in 0..<block.count {
+                let t = Double(frame * 512 + n) / 48_000.0
+                let env = exp(-t * 1.4)
+                block[n] = Float(
+                    env * (
+                        0.48 * sin(2.0 * .pi * 220.0 * sweep * t) +
+                        0.30 * sin(2.0 * .pi * 440.0 * sweep * t) +
+                        0.22 * sin(2.0 * .pi * 880.0 * sweep * t) +
+                        0.15 * sin(2.0 * .pi * 2_640.0 * sweep * t) +
+                        0.08 * sin(2.0 * .pi * 6_160.0 * sweep * t)
+                    )
+                )
+            }
+            block.withUnsafeBufferPointer { buf in
+                tap.pushMono(buf.baseAddress!, count: block.count)
+            }
+        }
+
+        for (name, mode): (String, MetalVisualizerRenderer.Mode) in [
+            ("waveform", .waveform),
+            ("spectrum", .spectrum),
+            ("spectrogram", .spectrogram),
+        ] {
+            let renderer = try #require(MetalVisualizerRenderer(mode: mode, device: device, tap: tap))
+            if mode == .spectrogram {
+                for step in 0..<256 {
+                    var slice = [Float](repeating: 0, count: 2_048)
+                    let f0 = 180.0 * pow(8.0, Double(step) / 255.0)
+                    for n in 0..<slice.count {
+                        let t = Double(n) / 48_000.0
+                        slice[n] = Float(
+                            0.50 * sin(2.0 * .pi * f0 * t) +
+                            0.28 * sin(2.0 * .pi * (f0 * 2.0) * t) +
+                            0.16 * sin(2.0 * .pi * (f0 * 3.0) * t)
+                        )
+                    }
+                    slice.withUnsafeBufferPointer { tap.pushMono($0.baseAddress!, count: slice.count) }
+                    renderer.stepDataFromTap()
+                }
+            }
+            let cgImg = try #require(renderer.renderOffscreenCGImage(width: 900, height: 300, stepTap: mode != .spectrogram))
+            #expect(cgImg.width == 900 && cgImg.height == 300)
+
+            if let outDir = ProcessInfo.processInfo.environment["MUIE_SAVE_PREVIEW_DIR"] {
+                let url = URL(fileURLWithPath: outDir).appendingPathComponent("muie_\(name).png")
+                if let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) {
+                    CGImageDestinationAddImage(dest, cgImg, nil)
+                    CGImageDestinationFinalize(dest)
+                }
+            }
+
+            let cfData = try #require(cgImg.dataProvider?.data)
+            let bytes = CFDataGetBytePtr(cfData)!
+            let totalBytes = CFDataGetLength(cfData)
+
+            var litPixels = 0
+            for i in stride(from: 0, to: totalBytes - 4, by: 16) {
+                let b = Int(bytes[i])
+                let g = Int(bytes[i + 1])
+                let r = Int(bytes[i + 2])
+                if r > 35 || g > 35 || b > 45 {
+                    litPixels += 1
+                }
+            }
+            #expect(litPixels > 150)
+        }
+    }
+}

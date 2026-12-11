@@ -1,32 +1,68 @@
 // swift-tools-version: 6.4
-// The swift-tools-version declares the minimum version of Swift required to build this package.
-
 import PackageDescription
+
+let sharedSwiftSettings: [SwiftSetting] = [
+    .enableUpcomingFeature("ApproachableConcurrency"),
+]
 
 let package = Package(
     name: "MUIE",
+    platforms: [
+        .macOS(.v14),
+        .iOS(.v17),
+    ],
     products: [
-        // Products define the executables and libraries a package produces, making them visible to other packages.
-        .library(
-            name: "MUIE",
-            targets: ["MUIE"]
-        ),
+        .library(name: "MUIE.Style", targets: ["Style"]),
+        .library(name: "MUIE.Controls", targets: ["Controls"]),
+        .library(name: "MUIE.Panels", targets: ["Panels"]),
+        .library(name: "MUIE.Visualizers", targets: ["Visualizers"]),
     ],
     targets: [
-        // Targets are the basic building blocks of a package, defining a module or a test suite.
-        // Targets can depend on other targets in this package and products from dependencies.
         .target(
-            name: "MUIE",
-            swiftSettings: [
-                .enableUpcomingFeature("ApproachableConcurrency"),
+            name: "Style",
+            path: .some("Style/Sources"),
+            swiftSettings: sharedSwiftSettings,
+            linkerSettings: [
+                .linkedFramework("AudioToolbox"),
+            ]
+        ),
+        .target(
+            name: "Controls",
+            dependencies: ["Style"],
+            path: .some("Controls/Sources"),
+            swiftSettings: sharedSwiftSettings
+        ),
+        .target(
+            name: "Panels",
+            dependencies: ["Style", "Controls"],
+            path: .some("Panels/Sources"),
+            swiftSettings: sharedSwiftSettings
+        ),
+        .target(
+            name: "Visualizers",
+            dependencies: ["Style"],
+            path: .some("Visualizers/Sources"),
+            resources: [
+                .copy("Visualizers.metal"),
             ],
+            swiftSettings: sharedSwiftSettings,
+            linkerSettings: [
+                .linkedFramework("Accelerate"),
+                .linkedFramework("Metal"),
+                .linkedFramework("MetalKit"),
+            ]
         ),
         .testTarget(
-            name: "MUIETests",
-            dependencies: ["MUIE"],
-            swiftSettings: [
-                .enableUpcomingFeature("ApproachableConcurrency"),
-            ],
+            name: "PanelTests",
+            dependencies: ["Style", "Controls", "Panels"],
+            path: .some("Panels/Tests"),
+            swiftSettings: sharedSwiftSettings
+        ),
+        .testTarget(
+            name: "VisualizerTests",
+            dependencies: ["Style", "Visualizers"],
+            path: .some("Visualizers/Tests"),
+            swiftSettings: sharedSwiftSettings
         ),
     ]
 )
