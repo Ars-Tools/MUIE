@@ -10,7 +10,7 @@ import MetalKit
 import Style
 import SwiftUI
 import simd
-#if canImport(AppKit)
+#if os(macOS)
 import AppKit
 #elseif canImport(UIKit)
 import UIKit
@@ -71,7 +71,7 @@ public enum SpectrogramColormap: Sendable {
 
 extension Color {
     var srgbFloat4: SIMD4<Float> {
-        #if canImport(AppKit)
+        #if os(macOS)
         let ns = NSColor(self).usingColorSpace(.sRGB) ?? .white
         return SIMD4<Float>(Float(ns.redComponent), Float(ns.greenComponent), Float(ns.blueComponent), Float(ns.alphaComponent))
         #elseif canImport(UIKit)
