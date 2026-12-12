@@ -6,7 +6,7 @@ description: Modular target rules, unprefixed naming conventions, Swift 6 concur
 
 ## 1. Modular Package Design & Naming (No Umbrella, No `MU` Prefix)
 - Do **not** create an umbrella `MUIE/MUIE` target. Keep targets granular so synth/AUv3 apps import only what they use:
-  - `Style` (`Style/Sources`) — `Theme`, `SurfaceStyle`, `AccentRole`, `.instrumentTheme(_:)`, `ValueMapping`, `AUParameterStore`, `AUParameterSlot`
+  - `Style` (`Style/Sources`) — `Theme`, `SurfaceStyle`, `AccentRole`, `.instrumentTheme(_:)`, `ValueMapping`, `ParameterSlot`, `ValueSlot`
   - `Controls` (`Controls/Sources`) — single-parameter interactive widgets (`Knob`, `Slider`, `Pedal`, `Wheel`, `TabButton`, `PushButton`, `MenuLabel`, `SignalMeter`)
   - `Panels` (`Panels/{Sources,Tests}`) — containers, keyboards & 2D editors (`Panel`, `Keyboard`, `KeyboardLayout`, `KeySlot`, `KeyCurveEditor`, `CabinetCheekblock`, `XYNode`, `XYPad`, `BodeBandHandle`, `BodePlotView`)
   - `Visualizers` (`Visualizers/{Sources,Tests}`) — Metal-accelerated `WaveformView`, `SpectrumView`, `SpectrogramView`, `SpectrogramColormap`, and lock-free `AudioTap` (`Visualizers.metal`)
@@ -15,9 +15,8 @@ description: Modular target rules, unprefixed naming conventions, Swift 6 concur
 
 ## 2. Core Invariants
 
-1. **Master State in AUv3 & Swift 6 `AudioToolbox` Safety (`Style`)**:
-   - `AUParameterStore` uses **one single observer token** on the root `AUParameterTree`.
-   - Always register `tree.token(byAddingParameterObserver:)` inside a **`nonisolated static` helper** so Swift 6 never infers `@MainActor` isolation on the Objective-C callback block (which `AudioToolbox` invokes on a background queue).
+1. **Zero `AudioToolbox` Dependency (`Style`)**:
+   - Keep `MUIE` completely independent of `AudioToolbox` and `MUTE`. Continuous parameter controls (`Knob`, `Slider`) accept `Binding<Double>` or any `some ParameterSlot` (with `AUParameterStore` / `AUParameterSlot` hosted in `MUTE.ASP` and bridged in `AUv3`).
 
 2. **Real-Time Audio Tap & Metal Visualizer Efficiency (`Visualizers`)**:
    - `AudioTap.pushMono` and `AudioTap.pushStereo` are called from real-time `AUInternalRenderBlock` threads: keep them **100% lock-free, allocation-free, and ARC-free**.

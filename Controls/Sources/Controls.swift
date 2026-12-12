@@ -71,10 +71,10 @@ public struct Knob: View {
         self.onEndEdit = onEndEdit
     }
 
-    /// Convenience initializer binding directly to an AUv3 `AUParameterSlot`
+    /// Convenience initializer binding directly to any `ParameterSlot` (e.g. `AUParameterSlot` or `ValueSlot`)
     @MainActor
     public init(
-        slot: AUParameterSlot,
+        slot: some ParameterSlot,
         label: String? = nil,
         accent: Color? = nil,
         accentRole: AccentRole = .primary,
@@ -297,7 +297,7 @@ public struct Slider: View {
 
     @MainActor
     public init(
-        slot: AUParameterSlot,
+        slot: some ParameterSlot,
         title: String? = nil,
         accent: Color? = nil,
         accentRole: AccentRole = .primary,

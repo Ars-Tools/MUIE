@@ -21,10 +21,7 @@ let package = Package(
         .target(
             name: "Style",
             path: .some("Style/Sources"),
-            swiftSettings: sharedSwiftSettings,
-            linkerSettings: [
-                .linkedFramework("AudioToolbox"),
-            ]
+            swiftSettings: sharedSwiftSettings
         ),
         .target(
             name: "Controls",

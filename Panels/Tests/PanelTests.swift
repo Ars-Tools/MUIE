@@ -1,9 +1,8 @@
 //
 //  PanelTests.swift
-//  MUIE PanelTests — Verification of Value Mapping, AUParameterTree Store, and Themeable Views
+//  MUIE PanelTests — Verification of Value Mapping, ParameterSlot Binding, and Themeable Views
 //
 
-import AudioToolbox
 import Controls
 import Panels
 import Style
@@ -25,43 +24,28 @@ struct PanelTests {
         #expect(abs(lin.fromNormalized(0.75) - 12.0) < 1.0e-9)
     }
 
-    @Test("AUParameterTree Bi-Directional Master State Observation Store")
+    @Test("ParameterSlot & ValueSlot Bi-Directional Binding and Clamping")
     @MainActor
-    func auParameterStoreSync() async throws {
-        let cutoff = AUParameterTree.createParameter(
-            withIdentifier: "cutoff",
-            name: "Filter Cutoff",
-            address: 100,
-            min: 20.0,
-            max: 20_000.0,
-            unit: .hertz,
-            unitName: nil,
-            flags: [.flag_IsReadable, .flag_IsWritable],
-            valueStrings: nil,
-            dependentParameters: nil
+    func parameterSlotSync() {
+        let slot = ValueSlot(
+            identifier: "cutoff",
+            displayName: "Filter Cutoff",
+            unitName: "Hz",
+            range: 20.0...20_000.0,
+            defaultValue: 1_200.0
         )
-        cutoff.value = 1_200.0
-        var backingCutoff: AUValue = 1_200.0
-        let tree = AUParameterTree.createTree(withChildren: [cutoff])
-        tree.implementorValueObserver = { _, v in backingCutoff = v }
-        tree.implementorValueProvider = { _ in backingCutoff }
-        let treeCutoff = try #require(tree.parameter(withAddress: 100))
-
-        let store = AUParameterStore(parameterTree: tree)
-        let slot = store.slot(forAddress: 100, defaultValue: 1_000.0)
         #expect(abs(slot.currentValue - 1_200.0) < 0.01)
 
         slot.setValue(4_400.0)
-        #expect(abs(treeCutoff.value - 4_400.0) < 0.01)
-        #expect(abs(backingCutoff - 4_400.0) < 0.01)
+        #expect(abs(slot.currentValue - 4_400.0) < 0.01)
+        #expect(slot.formattedString() == "4400.00 Hz")
 
-        treeCutoff.setValue(880.0, originator: nil)
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(abs(slot.currentValue - 880.0) < 0.01)
+        slot.binding().wrappedValue = 30_000.0
+        #expect(abs(slot.currentValue - 20_000.0) < 0.01)
 
-        treeCutoff.setValue(2_200.0, originator: nil)
-        store.syncAllFromTree()
-        #expect(abs(slot.currentValue - 2_200.0) < 0.01)
+        let knob = Knob(slot: slot)
+        let slider = Controls.Slider(slot: slot)
+        _ = (knob, slider)
     }
 
     @Test("Offscreen Rendering of Knob, Panel, XYPad, and BodePlotView")
