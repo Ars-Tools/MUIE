@@ -98,6 +98,31 @@ public final class AudioTap: @unchecked Sendable {
         writeIndexPtr.pointee = w
     }
 
+    @inline(__always)
+    public func pushChannels(_ channels: UnsafeBufferPointer<UnsafeMutablePointer<Float>>, count: Int) {
+        guard count > 0, !channels.isEmpty else { return }
+        if channels.count == 1 {
+            pushMono(UnsafePointer(channels[0]), count: count)
+            return
+        }
+        if channels.count == 2 {
+            pushStereo(left: UnsafePointer(channels[0]), right: UnsafePointer(channels[1]), count: count)
+            return
+        }
+        let invCh = 1.0 / Float(channels.count)
+        var w = writeIndexPtr.pointee
+        for i in 0..<count {
+            var sum: Float = 0.0
+            for ch in 0..<channels.count {
+                sum += channels[ch][i]
+            }
+            ringPtr[Int(w) & mask] = sum * invCh
+            w &+= 1
+        }
+        OSMemoryBarrier()
+        writeIndexPtr.pointee = w
+    }
+
     // MARK: - UI / Metal Consumer Snapshots
 
     public func copyWaveform(count frameCount: Int, trigger: TriggerMode = .risingZeroCrossing) -> [Float] {
@@ -181,5 +206,58 @@ public final class AudioTap: @unchecked Sendable {
         }
 
         return (smoothedDB, peakHoldDB)
+    }
+
+    /// Computes a logarithmically spaced spectrum curve in dBFS (`columns` points across `freqRange`)
+    /// suitable for real-time overlay inside logarithmic EQ / Bode plots.
+    public func computeLogSpectrumDB(
+        columns: Int = 160,
+        freqRange: ClosedRange<Double> = 20.0...20_000.0,
+        sampleRate: Double = 48_000.0,
+        smoothing: Float = 0.70
+    ) -> [Double] {
+        let nCols = max(2, columns)
+        let (live, _) = computeSpectrumDB(smoothing: smoothing, peakDecayDBPerFrame: 0.45)
+        guard live.count > 2 else {
+            return [Double](repeating: -100.0, count: nCols)
+        }
+        let sr = max(8_000.0, sampleRate)
+        let binHz = sr / Double(fftSize)
+        let maxBin = live.count - 1
+        let fLo = max(1.0, freqRange.lowerBound)
+        let fHi = max(fLo * 1.01, freqRange.upperBound)
+        let logRatio = log(fHi / fLo)
+
+        var out = [Double](repeating: -100.0, count: nCols)
+        for c in 0..<nCols {
+            let u = Double(c) / Double(nCols - 1)
+            let u0 = max(0.0, (Double(c) - 0.5) / Double(nCols - 1))
+            let u1 = min(1.0, (Double(c) + 0.5) / Double(nCols - 1))
+            let fc = fLo * exp(logRatio * u)
+            let f0 = fLo * exp(logRatio * u0)
+            let f1 = fLo * exp(logRatio * u1)
+
+            let b0 = f0 / binHz
+            let b1 = f1 / binHz
+            if b1 - b0 <= 1.25 {
+                let exact = min(Double(maxBin), max(1.0, fc / binHz))
+                let i0 = Int(floor(exact))
+                let i1 = min(maxBin, i0 + 1)
+                let frac = Float(exact - Double(i0))
+                let interp = (1.0 - frac) * live[i0] + frac * live[i1]
+                out[c] = Double(interp)
+            } else {
+                let loBin = min(maxBin, max(1, Int(floor(b0))))
+                let hiBin = min(maxBin, max(loBin, Int(ceil(b1))))
+                var peak: Float = -100.0
+                for b in loBin...hiBin {
+                    if live[b] > peak {
+                        peak = live[b]
+                    }
+                }
+                out[c] = Double(peak)
+            }
+        }
+        return out
     }
 }

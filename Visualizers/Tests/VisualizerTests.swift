@@ -125,4 +125,38 @@ struct VisualizerTests {
             #expect(litPixels > 150)
         }
     }
+
+    @Test("AudioTap pushChannels & computeLogSpectrumDB Peak Mapping")
+    func pushChannelsAndLogSpectrum() {
+        let sr = 48_000.0
+        let tap = AudioTap(capacityPowerOfTwo: 16_384, fftSize: 4_096)
+        let n = 4_096
+        var left = [Float](repeating: 0, count: n)
+        var right = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let t = Double(i) / sr
+            left[i] = Float(0.60 * sin(2.0 * .pi * 1_000.0 * t))
+            right[i] = Float(0.60 * sin(2.0 * .pi * 1_000.0 * t))
+        }
+        left.withUnsafeMutableBufferPointer { lBuf in
+            right.withUnsafeMutableBufferPointer { rBuf in
+                let ptrs: [UnsafeMutablePointer<Float>] = [lBuf.baseAddress!, rBuf.baseAddress!]
+                ptrs.withUnsafeBufferPointer { chBuf in
+                    tap.pushChannels(chBuf, count: n)
+                }
+            }
+        }
+        let cols = 161
+        let spec = tap.computeLogSpectrumDB(columns: cols, freqRange: 20.0...20_000.0, sampleRate: sr, smoothing: 0.0)
+        #expect(spec.count == cols)
+        let expectedCol = Int(round(log(1_000.0 / 20.0) / log(20_000.0 / 20.0) * Double(cols - 1)))
+        var maxIdx = 0
+        var maxVal = -200.0
+        for (i, v) in spec.enumerated() where v > maxVal {
+            maxVal = v
+            maxIdx = i
+        }
+        #expect(abs(maxIdx - expectedCol) <= 2)
+        #expect(maxVal > -8.0 && maxVal < 0.0)
+    }
 }

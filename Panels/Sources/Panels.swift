@@ -310,6 +310,10 @@ public struct BodePlotView: View {
     @Binding public var handles: [BodeBandHandle]
     public var dbRange: ClosedRange<Double>
     public var freqRange: ClosedRange<Double>
+    public var spectrumCurveDB: [Double]?
+    public var spectrumDBRange: ClosedRange<Double>
+    public var isSpectrumActive: Bool
+    public var isBypassed: Bool
     public var onSelectHandle: ((Int) -> Void)?
     public var onBeginEdit: (() -> Void)?
     public var onEndEdit: (() -> Void)?
@@ -322,6 +326,10 @@ public struct BodePlotView: View {
         handles: Binding<[BodeBandHandle]>,
         dbRange: ClosedRange<Double> = -18.0...18.0,
         freqRange: ClosedRange<Double> = 20.0...20_000.0,
+        spectrumCurveDB: [Double]? = nil,
+        spectrumDBRange: ClosedRange<Double> = -84.0 ... -6.0,
+        isSpectrumActive: Bool = false,
+        isBypassed: Bool = false,
         onSelectHandle: ((Int) -> Void)? = nil,
         onBeginEdit: (() -> Void)? = nil,
         onEndEdit: (() -> Void)? = nil
@@ -330,6 +338,10 @@ public struct BodePlotView: View {
         self._handles = handles
         self.dbRange = dbRange
         self.freqRange = freqRange
+        self.spectrumCurveDB = spectrumCurveDB
+        self.spectrumDBRange = spectrumDBRange
+        self.isSpectrumActive = isSpectrumActive
+        self.isBypassed = isBypassed
         self.onSelectHandle = onSelectHandle
         self.onBeginEdit = onBeginEdit
         self.onEndEdit = onEndEdit
@@ -337,6 +349,7 @@ public struct BodePlotView: View {
 
     private var freqMap: ValueMapping { .logarithmic(freqRange) }
     private var dbMap: ValueMapping { .linear(dbRange) }
+    private var specMap: ValueMapping { .linear(spectrumDBRange) }
 
     public var body: some View {
         let s = theme.surface
@@ -361,6 +374,45 @@ public struct BodePlotView: View {
                     context.stroke(p, with: .color(s.primaryAccent.opacity(db == 0.0 ? 0.34 : 0.08)), lineWidth: db == 0.0 ? 1.0 : 0.6)
                 }
 
+                if let spectrum = spectrumCurveDB, spectrum.count >= 2,
+                   spectrum.contains(where: { $0 > spectrumDBRange.lowerBound + 0.5 })
+                {
+                    var specCurve = Path()
+                    var specFill = Path()
+                    for (i, db) in spectrum.enumerated() {
+                        let x = CGFloat(i) / CGFloat(spectrum.count - 1) * size.width
+                        let u = max(0.0, min(1.0, specMap.toNormalized(db)))
+                        let y = (1.0 - CGFloat(u)) * size.height
+                        if i == 0 {
+                            specCurve.move(to: CGPoint(x: x, y: y))
+                            specFill.move(to: CGPoint(x: x, y: size.height))
+                            specFill.addLine(to: CGPoint(x: x, y: y))
+                        } else {
+                            specCurve.addLine(to: CGPoint(x: x, y: y))
+                            specFill.addLine(to: CGPoint(x: x, y: y))
+                        }
+                    }
+                    specFill.addLine(to: CGPoint(x: size.width, y: size.height))
+                    specFill.closeSubpath()
+                    if isSpectrumActive {
+                        context.fill(
+                            specFill,
+                            with: .linearGradient(
+                                Gradient(colors: [
+                                    s.secondaryAccent.opacity(0.36),
+                                    s.secondaryAccent.opacity(0.04),
+                                ]),
+                                startPoint: CGPoint(x: 0, y: 0),
+                                endPoint: CGPoint(x: 0, y: size.height)
+                            )
+                        )
+                        context.stroke(specCurve, with: .color(s.secondaryAccent.opacity(0.92)), lineWidth: 1.35)
+                    } else {
+                        context.fill(specFill, with: .color(s.secondaryText.opacity(0.09)))
+                        context.stroke(specCurve, with: .color(s.secondaryText.opacity(0.32)), lineWidth: 1.0)
+                    }
+                }
+
                 if responseCurveDB.count >= 2 {
                     let zeroY = (1.0 - CGFloat(dbMap.toNormalized(0.0))) * size.height
                     var curve = Path()
@@ -379,14 +431,24 @@ public struct BodePlotView: View {
                     }
                     fill.addLine(to: CGPoint(x: size.width, y: zeroY))
                     fill.closeSubpath()
-                    context.fill(fill, with: .color(s.primaryAccent.opacity(0.16)))
-                    context.stroke(curve, with: .color(s.highlightBright), lineWidth: 1.6)
+                    if isBypassed {
+                        context.fill(fill, with: .color(s.primaryAccent.opacity(0.05)))
+                        context.stroke(
+                            curve,
+                            with: .color(s.secondaryText.opacity(0.40)),
+                            style: StrokeStyle(lineWidth: 1.15, dash: [4, 3])
+                        )
+                    } else {
+                        context.fill(fill, with: .color(s.primaryAccent.opacity(0.16)))
+                        context.stroke(curve, with: .color(s.highlightBright), lineWidth: 1.6)
+                    }
                 }
 
+                let handleOpacity = isBypassed ? 0.45 : 1.0
                 for h in handles {
                     let x = CGFloat(freqMap.toNormalized(h.frequencyHz)) * size.width
                     let y = (1.0 - CGFloat(dbMap.toNormalized(h.gainDB))) * size.height
-                    let col = s.color(for: h.accentRole)
+                    let col = s.color(for: h.accentRole).opacity(handleOpacity)
 
                     if h.isSelected {
                         let halo = CGRect(x: x - 10.5, y: y - 10.5, width: 21, height: 21)

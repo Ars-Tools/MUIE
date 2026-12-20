@@ -132,5 +132,30 @@ struct PanelTests {
         let kbRenderer = ImageRenderer(content: deckView)
         kbRenderer.scale = 2.0
         #expect(kbRenderer.cgImage != nil)
+
+        let spec = (0..<120).map { i in -52.0 + 30.0 * exp(-pow((Double(i) - 65.0) / 10.0, 2.0)) }
+        let activeBode = BodePlotView(
+            responseCurveDB: curve,
+            handles: Binding(get: { bands }, set: { bands = $0 }),
+            spectrumCurveDB: spec,
+            isSpectrumActive: true,
+            isBypassed: false
+        )
+        .instrumentTheme(StudioDarkTheme())
+        .frame(width: 240, height: 110)
+
+        let bypassedBode = BodePlotView(
+            responseCurveDB: curve,
+            handles: Binding(get: { bands }, set: { bands = $0 }),
+            spectrumCurveDB: spec,
+            isSpectrumActive: false,
+            isBypassed: true
+        )
+        .instrumentTheme(StudioDarkTheme())
+        .frame(width: 240, height: 110)
+
+        let activeImg = ImageRenderer(content: activeBode).cgImage
+        let bypassedImg = ImageRenderer(content: bypassedBode).cgImage
+        #expect(activeImg != nil && bypassedImg != nil)
     }
 }
