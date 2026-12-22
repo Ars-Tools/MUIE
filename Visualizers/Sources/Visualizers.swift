@@ -136,7 +136,7 @@ private struct SpectrogramUniformsSwift {
     var colorStops: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
 }
 
-// MARK: - Unified Metal Visualizer Engine (Supports Live DisplayLink & Offscreen Snapshot)
+// MARK: - Unified Metal 4 Visualizer Engine (Supports Live DisplayLink & Offscreen Snapshot)
 
 public final class MetalVisualizerRenderer: @unchecked Sendable {
     public enum Mode {
@@ -145,7 +145,8 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
         case spectrogram
     }
 
-    public let device: any MTLDevice
+    public let metal4: Metal4Context
+    public var device: any MTLDevice { metal4.device }
     public let mode: Mode
     public var tap: AudioTap?
     public private(set) var lastPresentationTime: CMTime = .zero
@@ -179,31 +180,34 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
     public var fillBottomColor = SIMD4<Float>(0.46, 0.78, 0.92, 0.03)
     public var peakHoldColor = SIMD4<Float>(0.95, 0.83, 0.54, 0.80)
 
-    private let commandQueue: any MTLCommandQueue
-    private let inFlightGate: InFlightGate
-    private let pipeline: MTLRenderPipelineState
-    private var dataTexture: MTLTexture
+    private static let uniformStride: Int = Metal4Context.align256(
+        max(
+            MemoryLayout<WaveformUniformsSwift>.stride,
+            max(MemoryLayout<SpectrumUniformsSwift>.stride, MemoryLayout<SpectrogramUniformsSwift>.stride)
+        )
+    )
+
+    private let pipeline: any MTLRenderPipelineState
+    private let uniformBuffer: any MTLBuffer
+    private let argumentTable: any MTL4ArgumentTable
+    private var dataTexture: any MTLTexture
     private var waveScratch: [Float] = []
     private let historyRows: Int = 256
     private var spectrogramWriteRow: Int = 0
 
     public init?(mode: Mode, device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(), tap: AudioTap? = nil) {
-        guard let dev = device,
-              let queue = dev.makeCommandQueue(),
-              let gate = InFlightGate(device: dev, capacity: 3) else { return nil }
-        self.device = dev
-        self.commandQueue = queue
-        self.inFlightGate = gate
+        guard let ctx = Metal4Context(device: device, slotCount: 3, label: "MUIE.Visualizers") else { return nil }
+        self.metal4 = ctx
         self.mode = mode
         self.tap = tap
 
-        let lib: MTLLibrary? = {
+        let lib: (any MTLLibrary)? = {
             if let url = Bundle.module.url(forResource: "Visualizers", withExtension: "metal"),
                let src = try? String(contentsOf: url, encoding: .utf8),
-               let compiled = try? dev.makeLibrary(source: src, options: nil) {
+               let compiled = ctx.makeLibrary(source: src, name: "MUIE.Visualizers") {
                 return compiled
             }
-            return try? dev.makeDefaultLibrary(bundle: .module)
+            return try? ctx.device.makeDefaultLibrary(bundle: .module)
         }()
 
         let fragName: String = {
@@ -215,17 +219,21 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
         }()
 
         guard let library = lib,
-              let vf = library.makeFunction(name: "vs_visualizer_quad"),
-              let ff = library.makeFunction(name: fragName) else {
+              let pso = ctx.makeRenderPipeline(
+                  library: library,
+                  vertex: "vs_visualizer_quad",
+                  fragment: fragName,
+                  pixelFormat: .bgra8Unorm,
+                  sampleCount: 1,
+                  alphaBlend: false
+              ),
+              let uBuf = ctx.device.makeBuffer(length: Self.uniformStride * ctx.slotCount, options: .storageModeShared),
+              let argTable = ctx.makeArgumentTable(maxBufferCount: 1, maxTextureCount: 1) else {
             return nil
         }
-
-        let pDesc = MTLRenderPipelineDescriptor()
-        pDesc.vertexFunction = vf
-        pDesc.fragmentFunction = ff
-        pDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        guard let pso = try? dev.makeRenderPipelineState(descriptor: pDesc) else { return nil }
         self.pipeline = pso
+        self.uniformBuffer = uBuf
+        self.argumentTable = argTable
 
         let texW: Int
         let texH: Int
@@ -249,8 +257,9 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
         )
         tDesc.usage = [.shaderRead]
         tDesc.storageMode = .shared
-        guard let tex = dev.makeTexture(descriptor: tDesc) else { return nil }
+        guard let tex = ctx.device.makeTexture(descriptor: tDesc) else { return nil }
         self.dataTexture = tex
+        ctx.addResidents([uBuf, tex])
 
         let initVal: Float = (mode == .waveform) ? 0.0 : -100.0
         let initBuf = [Float](repeating: initVal, count: texW * texH)
@@ -264,7 +273,7 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
         }
     }
 
-    public func stepDataFromTap() {
+    public func stepDataFromTap(retiringSlot: Int = 0) {
         guard let tap else { return }
         switch mode {
         case .waveform:
@@ -273,7 +282,8 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
                 let tDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: w, height: 1, mipmapped: false)
                 tDesc.usage = [.shaderRead]
                 tDesc.storageMode = .shared
-                if let newTex = device.makeTexture(descriptor: tDesc) {
+                if let newTex = metal4.device.makeTexture(descriptor: tDesc) {
+                    metal4.swapResident(old: dataTexture, new: newTex, retiringSlot: retiringSlot)
                     dataTexture = newTex
                 }
             }
@@ -325,13 +335,13 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
         }
     }
 
-    private func encodePass(into enc: MTLRenderCommandEncoder, viewport: SIMD2<Float>) {
-        enc.setRenderPipelineState(pipeline)
-        enc.setFragmentTexture(dataTexture, index: 0)
+    private func encodePass(into enc: any MTL4RenderCommandEncoder, slot: Int, viewport: SIMD2<Float>) {
+        let slotOffset = (slot % metal4.slotCount) * Self.uniformStride
+        let raw = uniformBuffer.contents().advanced(by: slotOffset)
 
         switch mode {
         case .waveform:
-            var u = WaveformUniformsSwift(
+            let u = WaveformUniformsSwift(
                 viewportSize: viewport,
                 gain: waveformGain,
                 lineThicknessPx: lineThicknessPx,
@@ -343,10 +353,10 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
                 traceColor: traceColor,
                 fillColor: SIMD4<Float>(traceColor.x, traceColor.y, traceColor.z, 0.14)
             )
-            enc.setFragmentBytes(&u, length: MemoryLayout<WaveformUniformsSwift>.stride, index: 0)
+            raw.storeBytes(of: u, as: WaveformUniformsSwift.self)
 
         case .spectrum:
-            var u = SpectrumUniformsSwift(
+            let u = SpectrumUniformsSwift(
                 viewportSize: viewport,
                 sampleRate: Float(sampleRate),
                 minFreqHz: minFreqHz,
@@ -364,10 +374,10 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
                 fillBottomColor: fillBottomColor,
                 peakHoldColor: peakHoldColor
             )
-            enc.setFragmentBytes(&u, length: MemoryLayout<SpectrumUniformsSwift>.stride, index: 0)
+            raw.storeBytes(of: u, as: SpectrumUniformsSwift.self)
 
         case .spectrogram:
-            var u = SpectrogramUniformsSwift(
+            let u = SpectrogramUniformsSwift(
                 viewportSize: viewport,
                 sampleRate: Float(sampleRate),
                 minFreqHz: minFreqHz,
@@ -380,59 +390,54 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
                 orientation: spectrogramOrientation.rawValue,
                 colorStops: colormapStops
             )
-            enc.setFragmentBytes(&u, length: MemoryLayout<SpectrogramUniformsSwift>.stride, index: 0)
+            raw.storeBytes(of: u, as: SpectrogramUniformsSwift.self)
         }
 
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        argumentTable.setAddress(uniformBuffer.gpuAddress + UInt64(slotOffset), index: 0)
+        argumentTable.setTexture(dataTexture.gpuResourceID, index: 0)
+        enc.setRenderPipelineState(pipeline)
+        enc.setArgumentTable(argumentTable, stages: .fragment)
+        enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 3)
     }
 
     @MainActor public func draw(_ frame: DisplayFrame) {
-        guard let ticket = inFlightGate.acquire(until: frame.deadline) else { return }
         lastPresentationTime = frame.presentation
-        stepDataFromTap()
-
         let drawable = frame.drawable
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].storeAction = .store
-
-        guard let cmd = commandQueue.makeCommandBuffer(),
-              let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
-            inFlightGate.cancel(ticket)
-            return
+        metal4.present(frame) { slot, cmdBuf in
+            stepDataFromTap(retiringSlot: slot)
+            let pass = MTL4RenderPassDescriptor()
+            pass.colorAttachments[0].texture = drawable.texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return false }
+            encodePass(
+                into: enc,
+                slot: slot,
+                viewport: SIMD2<Float>(Float(drawable.texture.width), Float(drawable.texture.height))
+            )
+            enc.endEncoding()
+            return true
         }
-        inFlightGate.signal(cmd, ticket: ticket)
-
-        encodePass(
-            into: enc,
-            viewport: SIMD2<Float>(Float(drawable.texture.width), Float(drawable.texture.height))
-        )
-        enc.endEncoding()
-        cmd.present(drawable)
-        cmd.commit()
     }
 
     public func renderOffscreenCGImage(width: Int, height: Int, stepTap: Bool = true) -> CGImage? {
         if stepTap {
-            stepDataFromTap()
+            stepDataFromTap(retiringSlot: 0)
         }
         let w = max(16, width)
         let h = max(16, height)
-        guard let tex = MetalOffscreen.makeTexture(device: device, width: w, height: h),
-              let cmd = commandQueue.makeCommandBuffer() else { return nil }
-
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = tex
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].storeAction = .store
-        guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-
-        encodePass(into: enc, viewport: SIMD2<Float>(Float(w), Float(h)))
-        enc.endEncoding()
-        cmd.commit()
-        cmd.waitUntilCompleted()
-
+        guard let tex = metal4.renderOffscreen(width: w, height: h, encode: { slot, cmdBuf, target in
+            let pass = MTL4RenderPassDescriptor()
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return false }
+            encodePass(into: enc, slot: slot, viewport: SIMD2<Float>(Float(w), Float(h)))
+            enc.endEncoding()
+            return true
+        }) else {
+            return nil
+        }
         return MetalOffscreen.makeCGImage(from: tex)
     }
 }

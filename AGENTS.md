@@ -9,7 +9,7 @@ description: Modular target rules, unprefixed naming conventions, Swift 6 concur
   - `Style` (`Style/Sources`) — `Theme`, `SurfaceStyle`, `AccentRole`, `.instrumentTheme(_:)`, `ValueMapping`, `ParameterSlot`, `ValueSlot`
   - `Controls` (`Controls/Sources`) — single-parameter interactive widgets (`Knob`, `Slider`, `Pedal`, `Wheel`, `TabButton`, `PushButton`, `MenuLabel`, `SignalMeter`)
   - `Panels` (`Panels/{Sources,Tests}`) — containers, keyboards & 2D editors (`Panel`, `Keyboard`, `KeyboardLayout`, `KeySlot`, `KeyCurveEditor`, `CabinetCheekblock`, `XYNode`, `XYPad`, `BodeBandHandle`, `BodePlotView`)
-  - `Visualizers` (`Visualizers/{Sources,Tests}`) — Metal-accelerated `WaveformView`, `SpectrumView`, `SpectrogramView`, `SpectrogramColormap`, and lock-free `AudioTap` (`Visualizers.metal`), hosted on `MUGE.Viewport` (`DisplayLink` + `MetalCanvas`). Pure SwiftUI widgets and static `[[ stitchable ]]` SwiftUI shader effects remain closed within `MUIE` without `MUGE`.
+  - `Visualizers` (`Visualizers/{Sources,Tests}`) — Metal 4-accelerated `WaveformView`, `SpectrumView`, `SpectrogramView`, `SpectrogramColormap`, and lock-free `AudioTap` (`Visualizers.metal`), hosted on `MUGE.Viewport` (`Metal4Context` + `DisplayLink` + `MetalCanvas`). Pure SwiftUI widgets and static `[[ stitchable ]]` SwiftUI shader effects remain closed within `MUIE` without `MUGE`.
 - **Never prefix type, protocol, modifier, shader, or file names with `MU`, `MUI`, or `MUIE`**: the package/module namespace already scopes them (e.g., `Knob`, `Slider`, `Panel`, `WaveformView`).
 - Always follow `<TargetName>/{Sources,Tests}` directory structure with `swift-tools-version: 6.4` and `.enableUpcomingFeature("ApproachableConcurrency")`.
 
