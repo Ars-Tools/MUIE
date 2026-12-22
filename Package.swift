@@ -19,7 +19,7 @@ let package = Package(
         .library(name: "MUIE.Visualizers", targets: ["Visualizers"]),
     ],
     dependencies: [
-        .package(path: "../MUGE"),
+        .package(url: "https://github.com/ars-tools/muge.git", branch: "experimental"),
     ],
     targets: [
         .target(
