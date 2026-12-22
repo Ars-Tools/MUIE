@@ -136,18 +136,20 @@ private struct SpectrogramUniformsSwift {
     var colorStops: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
 }
 
-// MARK: - Unified Metal Visualizer Engine (Supports Live 60/120fps CAMetalDisplayLink & Offscreen Snapshot)
+// MARK: - Unified Metal Visualizer Engine (Supports Live DisplayLink & Offscreen Snapshot)
 
-public final class MetalVisualizerRenderer: MetalRenderer, @unchecked Sendable {
+public final class MetalVisualizerRenderer: @unchecked Sendable {
     public enum Mode {
         case waveform
         case spectrum
         case spectrogram
     }
 
+    public let device: any MTLDevice
     public let mode: Mode
     public var tap: AudioTap?
-    public private(set) var lastPresentationTimestamp: CFTimeInterval = 0
+    public private(set) var lastPresentationTime: CMTime = .zero
+    public var lastPresentationTimestamp: Double { lastPresentationTime.seconds }
 
     public var sampleRate: Double = 48_000.0
     public var waveformWindowSamples: Int = 1_024
@@ -177,6 +179,8 @@ public final class MetalVisualizerRenderer: MetalRenderer, @unchecked Sendable {
     public var fillBottomColor = SIMD4<Float>(0.46, 0.78, 0.92, 0.03)
     public var peakHoldColor = SIMD4<Float>(0.95, 0.83, 0.54, 0.80)
 
+    private let commandQueue: any MTLCommandQueue
+    private let inFlightGate: InFlightGate
     private let pipeline: MTLRenderPipelineState
     private var dataTexture: MTLTexture
     private var waveScratch: [Float] = []
@@ -184,7 +188,12 @@ public final class MetalVisualizerRenderer: MetalRenderer, @unchecked Sendable {
     private var spectrogramWriteRow: Int = 0
 
     public init?(mode: Mode, device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(), tap: AudioTap? = nil) {
-        guard let dev = device else { return nil }
+        guard let dev = device,
+              let queue = dev.makeCommandQueue(),
+              let gate = InFlightGate(device: dev, capacity: 3) else { return nil }
+        self.device = dev
+        self.commandQueue = queue
+        self.inFlightGate = gate
         self.mode = mode
         self.tap = tap
 
@@ -253,8 +262,6 @@ public final class MetalVisualizerRenderer: MetalRenderer, @unchecked Sendable {
                 bytesPerRow: texW * MemoryLayout<Float>.size
             )
         }
-
-        super.init(device: dev, maxInFlightFrames: 3)
     }
 
     public func stepDataFromTap() {
@@ -379,12 +386,12 @@ public final class MetalVisualizerRenderer: MetalRenderer, @unchecked Sendable {
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     }
 
-    @MainActor public override func draw(update: MetalFrameUpdate) {
-        guard acquireInFlightSlot(targetTimestamp: update.targetTimestamp) else { return }
-        lastPresentationTimestamp = update.presentationTimestamp
+    @MainActor public func draw(_ frame: DisplayFrame) {
+        guard let ticket = inFlightGate.acquire(until: frame.deadline) else { return }
+        lastPresentationTime = frame.presentation
         stepDataFromTap()
 
-        let drawable = update.drawable
+        let drawable = frame.drawable
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .clear
@@ -392,10 +399,10 @@ public final class MetalVisualizerRenderer: MetalRenderer, @unchecked Sendable {
 
         guard let cmd = commandQueue.makeCommandBuffer(),
               let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
-            releaseInFlightSlot()
+            inFlightGate.cancel(ticket)
             return
         }
-        attachInFlightSlotRelease(to: cmd)
+        inFlightGate.signal(cmd, ticket: ticket)
 
         encodePass(
             into: enc,
@@ -412,7 +419,7 @@ public final class MetalVisualizerRenderer: MetalRenderer, @unchecked Sendable {
         }
         let w = max(16, width)
         let h = max(16, height)
-        guard let tex = makeOffscreenTexture(width: w, height: h),
+        guard let tex = MetalOffscreen.makeTexture(device: device, width: w, height: h),
               let cmd = commandQueue.makeCommandBuffer() else { return nil }
 
         let pass = MTLRenderPassDescriptor()
@@ -426,7 +433,7 @@ public final class MetalVisualizerRenderer: MetalRenderer, @unchecked Sendable {
         cmd.commit()
         cmd.waitUntilCompleted()
 
-        return Self.makeCGImage(from: tex)
+        return MetalOffscreen.makeCGImage(from: tex)
     }
 }
 
@@ -481,7 +488,9 @@ public struct WaveformView: View {
             renderer?.traceColor = trace
         }()
 
-        MetalCanvas(renderer: renderer, preferredFramesPerSecond: preferredFPS)
+        MetalCanvas(device: renderer?.device, preferredFramesPerSecond: preferredFPS) { frame in
+            renderer?.draw(frame)
+        }
             .clipShape(RoundedRectangle(cornerRadius: s.controlCornerRadius + 1))
             .overlay(
                 RoundedRectangle(cornerRadius: s.controlCornerRadius + 1)
@@ -553,7 +562,9 @@ public struct SpectrumView: View {
             renderer?.peakHoldColor = pk
         }()
 
-        MetalCanvas(renderer: renderer, preferredFramesPerSecond: preferredFPS)
+        MetalCanvas(device: renderer?.device, preferredFramesPerSecond: preferredFPS) { frame in
+            renderer?.draw(frame)
+        }
             .clipShape(RoundedRectangle(cornerRadius: s.controlCornerRadius + 1))
             .overlay(
                 RoundedRectangle(cornerRadius: s.controlCornerRadius + 1)
@@ -609,7 +620,9 @@ public struct SpectrogramView: View {
             renderer?.colormapStops = stops
         }()
 
-        MetalCanvas(renderer: renderer, preferredFramesPerSecond: preferredFPS)
+        MetalCanvas(device: renderer?.device, preferredFramesPerSecond: preferredFPS) { frame in
+            renderer?.draw(frame)
+        }
             .clipShape(RoundedRectangle(cornerRadius: s.controlCornerRadius + 1))
             .overlay(
                 RoundedRectangle(cornerRadius: s.controlCornerRadius + 1)
