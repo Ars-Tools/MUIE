@@ -8,14 +8,18 @@ let sharedSwiftSettings: [SwiftSetting] = [
 let package = Package(
     name: "MUIE",
     platforms: [
-        .macOS(.v14),
-        .iOS(.v17),
+        .macOS(.v26),
+        .macCatalyst(.v26),
+        .iOS(.v26),
     ],
     products: [
         .library(name: "MUIE.Style", targets: ["Style"]),
         .library(name: "MUIE.Controls", targets: ["Controls"]),
         .library(name: "MUIE.Panels", targets: ["Panels"]),
         .library(name: "MUIE.Visualizers", targets: ["Visualizers"]),
+    ],
+    dependencies: [
+        .package(path: "../MUGE"),
     ],
     targets: [
         .target(
@@ -37,7 +41,10 @@ let package = Package(
         ),
         .target(
             name: "Visualizers",
-            dependencies: ["Style"],
+            dependencies: [
+                "Style",
+                .product(name: "MUGE.Viewport", package: "muge"),
+            ],
             path: .some("Visualizers/Sources"),
             resources: [
                 .copy("Visualizers.metal"),
@@ -46,7 +53,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("Accelerate"),
                 .linkedFramework("Metal"),
-                .linkedFramework("MetalKit"),
+                .linkedFramework("QuartzCore"),
             ]
         ),
         .testTarget(

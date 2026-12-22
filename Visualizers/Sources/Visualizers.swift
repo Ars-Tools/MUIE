@@ -6,9 +6,10 @@
 import CoreGraphics
 import Foundation
 import Metal
-import MetalKit
+import QuartzCore
 import Style
 import SwiftUI
+import Viewport
 import simd
 #if os(macOS)
 import AppKit
@@ -135,9 +136,9 @@ private struct SpectrogramUniformsSwift {
     var colorStops: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
 }
 
-// MARK: - Unified Metal Visualizer Engine (Supports Live 60/120fps MTKView & Offscreen Snapshot)
+// MARK: - Unified Metal Visualizer Engine (Supports Live 60/120fps CAMetalDisplayLink & Offscreen Snapshot)
 
-public final class MetalVisualizerRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
+public final class MetalVisualizerRenderer: MetalRenderer, @unchecked Sendable {
     public enum Mode {
         case waveform
         case spectrum
@@ -145,9 +146,8 @@ public final class MetalVisualizerRenderer: NSObject, MTKViewDelegate, @unchecke
     }
 
     public let mode: Mode
-    public let device: MTLDevice
-    public let commandQueue: MTLCommandQueue
     public var tap: AudioTap?
+    public private(set) var lastPresentationTimestamp: CFTimeInterval = 0
 
     public var sampleRate: Double = 48_000.0
     public var waveformWindowSamples: Int = 1_024
@@ -183,11 +183,9 @@ public final class MetalVisualizerRenderer: NSObject, MTKViewDelegate, @unchecke
     private let historyRows: Int = 256
     private var spectrogramWriteRow: Int = 0
 
-    public init?(mode: Mode, device: MTLDevice? = MTLCreateSystemDefaultDevice(), tap: AudioTap? = nil) {
-        guard let dev = device, let queue = dev.makeCommandQueue() else { return nil }
+    public init?(mode: Mode, device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(), tap: AudioTap? = nil) {
+        guard let dev = device else { return nil }
         self.mode = mode
-        self.device = dev
-        self.commandQueue = queue
         self.tap = tap
 
         let lib: MTLLibrary? = {
@@ -256,7 +254,7 @@ public final class MetalVisualizerRenderer: NSObject, MTKViewDelegate, @unchecke
             )
         }
 
-        super.init()
+        super.init(device: dev, maxInFlightFrames: 3)
     }
 
     public func stepDataFromTap() {
@@ -381,16 +379,28 @@ public final class MetalVisualizerRenderer: NSObject, MTKViewDelegate, @unchecke
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     }
 
-    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
-
-    public func draw(in view: MTKView) {
+    @MainActor public override func draw(update: MetalFrameUpdate) {
+        guard acquireInFlightSlot(targetTimestamp: update.targetTimestamp) else { return }
+        lastPresentationTimestamp = update.presentationTimestamp
         stepDataFromTap()
-        guard let drawable = view.currentDrawable,
-              let pass = view.currentRenderPassDescriptor,
-              let cmd = commandQueue.makeCommandBuffer(),
-              let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
 
-        encodePass(into: enc, viewport: SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height)))
+        let drawable = update.drawable
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+
+        guard let cmd = commandQueue.makeCommandBuffer(),
+              let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
+            releaseInFlightSlot()
+            return
+        }
+        attachInFlightSlotRelease(to: cmd)
+
+        encodePass(
+            into: enc,
+            viewport: SIMD2<Float>(Float(drawable.texture.width), Float(drawable.texture.height))
+        )
         enc.endEncoding()
         cmd.present(drawable)
         cmd.commit()
@@ -402,10 +412,7 @@ public final class MetalVisualizerRenderer: NSObject, MTKViewDelegate, @unchecke
         }
         let w = max(16, width)
         let h = max(16, height)
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
-        desc.usage = [.renderTarget, .shaderRead]
-        desc.storageMode = .shared
-        guard let tex = device.makeTexture(descriptor: desc),
+        guard let tex = makeOffscreenTexture(width: w, height: h),
               let cmd = commandQueue.makeCommandBuffer() else { return nil }
 
         let pass = MTLRenderPassDescriptor()
@@ -419,70 +426,9 @@ public final class MetalVisualizerRenderer: NSObject, MTKViewDelegate, @unchecke
         cmd.commit()
         cmd.waitUntilCompleted()
 
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        tex.getBytes(&pixels, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-        let cs = CGColorSpaceCreateDeviceRGB()
-        let bmp = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        guard let prov = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
-        return CGImage(
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: w * 4,
-            space: cs,
-            bitmapInfo: CGBitmapInfo(rawValue: bmp),
-            provider: prov,
-            decode: nil,
-            shouldInterpolate: true,
-            intent: .defaultIntent
-        )
+        return Self.makeCGImage(from: tex)
     }
 }
-
-// MARK: - Platform MTKView Representable
-
-#if os(macOS)
-private struct MetalSurfaceRepresentable: NSViewRepresentable {
-    let renderer: MetalVisualizerRenderer?
-    let fps: Int
-
-    func makeNSView(context: Context) -> MTKView {
-        let v = MTKView(frame: .zero, device: renderer?.device)
-        v.colorPixelFormat = .bgra8Unorm
-        v.preferredFramesPerSecond = fps
-        v.isPaused = (renderer == nil)
-        v.enableSetNeedsDisplay = false
-        v.delegate = renderer
-        return v
-    }
-
-    func updateNSView(_ nsView: MTKView, context: Context) {
-        nsView.preferredFramesPerSecond = fps
-        nsView.delegate = renderer
-    }
-}
-#else
-private struct MetalSurfaceRepresentable: UIViewRepresentable {
-    let renderer: MetalVisualizerRenderer?
-    let fps: Int
-
-    func makeUIView(context: Context) -> MTKView {
-        let v = MTKView(frame: .zero, device: renderer?.device)
-        v.colorPixelFormat = .bgra8Unorm
-        v.preferredFramesPerSecond = fps
-        v.isPaused = (renderer == nil)
-        v.enableSetNeedsDisplay = false
-        v.delegate = renderer
-        return v
-    }
-
-    func updateUIView(_ uiView: MTKView, context: Context) {
-        uiView.preferredFramesPerSecond = fps
-        uiView.delegate = renderer
-    }
-}
-#endif
 
 // MARK: - Public SwiftUI Views (1: Time Waveform, 2: FFT Spectrum, 3: 2D Spectrogram)
 
@@ -535,7 +481,7 @@ public struct WaveformView: View {
             renderer?.traceColor = trace
         }()
 
-        MetalSurfaceRepresentable(renderer: renderer, fps: preferredFPS)
+        MetalCanvas(renderer: renderer, preferredFramesPerSecond: preferredFPS)
             .clipShape(RoundedRectangle(cornerRadius: s.controlCornerRadius + 1))
             .overlay(
                 RoundedRectangle(cornerRadius: s.controlCornerRadius + 1)
@@ -607,7 +553,7 @@ public struct SpectrumView: View {
             renderer?.peakHoldColor = pk
         }()
 
-        MetalSurfaceRepresentable(renderer: renderer, fps: preferredFPS)
+        MetalCanvas(renderer: renderer, preferredFramesPerSecond: preferredFPS)
             .clipShape(RoundedRectangle(cornerRadius: s.controlCornerRadius + 1))
             .overlay(
                 RoundedRectangle(cornerRadius: s.controlCornerRadius + 1)
@@ -663,7 +609,7 @@ public struct SpectrogramView: View {
             renderer?.colormapStops = stops
         }()
 
-        MetalSurfaceRepresentable(renderer: renderer, fps: preferredFPS)
+        MetalCanvas(renderer: renderer, preferredFramesPerSecond: preferredFPS)
             .clipShape(RoundedRectangle(cornerRadius: s.controlCornerRadius + 1))
             .overlay(
                 RoundedRectangle(cornerRadius: s.controlCornerRadius + 1)
