@@ -38,56 +38,174 @@ public struct MIDISourceChoicesView: View {
     }
 }
 
-// MARK: - Compact Parameter MIDI Mapping Badge (`MIDI` / `MIDI · N`)
+// MARK: - Compact Parameter MIDI Mapping Badge (`MIDI` / `CC?` / `CC N` + Individual Unbind)
+
+public struct MIDIMapBindingItem: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let shortLabel: String
+    public let detailLabel: String
+
+    public init(id: UUID, shortLabel: String, detailLabel: String) {
+        self.id = id
+        self.shortLabel = shortLabel
+        self.detailLabel = detailLabel
+    }
+}
 
 public struct MIDIMapBadge: View {
     public let count: Int
     public let destinationName: String
+    public var bindings: [MIDIMapBindingItem]
+    public var isLearning: Bool
     public var canLearnMore: Bool
     public var accentRole: AccentRole
     public let onOpenMappings: () -> Void
     public let onStartLearn: () -> Void
+    public var onCancelLearn: () -> Void
+    public var onUnbind: (UUID) -> Void
 
     @Environment(\.instrumentTheme) private var theme
 
     public init(
         count: Int,
         destinationName: String,
+        bindings: [MIDIMapBindingItem] = [],
+        isLearning: Bool = false,
         canLearnMore: Bool = true,
         accentRole: AccentRole = .secondary,
         onOpenMappings: @escaping () -> Void,
-        onStartLearn: @escaping () -> Void
+        onStartLearn: @escaping () -> Void,
+        onCancelLearn: @escaping () -> Void = {},
+        onUnbind: @escaping (UUID) -> Void = { _ in }
     ) {
         self.count = count
         self.destinationName = destinationName
+        self.bindings = bindings
+        self.isLearning = isLearning
         self.canLearnMore = canLearnMore
         self.accentRole = accentRole
         self.onOpenMappings = onOpenMappings
         self.onStartLearn = onStartLearn
+        self.onCancelLearn = onCancelLearn
+        self.onUnbind = onUnbind
+    }
+
+    private var effectiveCount: Int {
+        max(count, bindings.count)
+    }
+
+    private var badgeText: String {
+        if isLearning {
+            return "CC?"
+        }
+        if bindings.count == 1 {
+            return bindings[0].shortLabel
+        }
+        if bindings.count > 1 {
+            return "\(bindings[0].shortLabel) +\(bindings.count - 1)"
+        }
+        return effectiveCount == 0 ? "MIDI" : "MIDI · \(effectiveCount)"
+    }
+
+    private var badgeIcon: String {
+        if isLearning {
+            return "antenna.radiowaves.left.and.right"
+        }
+        return effectiveCount == 0 ? "plus.circle" : "cable.connector"
+    }
+
+    @ViewBuilder
+    private func pillLabel(tint: Color, highlighted: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: badgeIcon)
+            Text(badgeText)
+        }
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(highlighted ? theme.surface.highlightBright : tint)
+        .padding(.horizontal, 7)
+        .frame(height: 23)
+        .background(
+            (highlighted ? theme.surface.highlightBright : tint).opacity(highlighted ? 0.22 : 0.10),
+            in: Capsule()
+        )
+        .overlay {
+            if highlighted {
+                Capsule().strokeBorder(theme.surface.highlightBright, lineWidth: 1)
+            }
+        }
+        .contentShape(Rectangle())
     }
 
     public var body: some View {
         let s = theme.surface
         let tint = s.color(for: accentRole)
-        Button(action: onOpenMappings) {
-            HStack(spacing: 4) {
-                Image(systemName: count == 0 ? "plus.circle" : "cable.connector")
-                Text(count == 0 ? "MIDI" : "MIDI · \(count)")
+        if isLearning {
+            Button(action: onCancelLearn) {
+                pillLabel(tint: tint, highlighted: true)
             }
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 7)
-            .frame(height: 23)
-            .background(tint.opacity(0.10), in: Capsule())
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Map a controller to \(destinationName)")
-        .accessibilityLabel("MIDI mappings for \(destinationName)")
-        .contextMenu {
-            Button("MIDI Learn", action: onStartLearn)
+            .buttonStyle(.plain)
+            .help("Waiting for a MIDI CC message for \(destinationName). Click to cancel.")
+            .accessibilityLabel("Cancel MIDI CC learn for \(destinationName)")
+        } else if effectiveCount == 0 {
+            Button {
+                if canLearnMore {
+                    onStartLearn()
+                } else {
+                    onOpenMappings()
+                }
+            } label: {
+                pillLabel(tint: tint, highlighted: false)
+            }
+            .buttonStyle(.plain)
+            .help("Click to wait for a MIDI CC and bind it to \(destinationName)")
+            .accessibilityLabel("Learn MIDI CC for \(destinationName)")
+            .contextMenu {
+                Button("Learn MIDI CC", action: onStartLearn)
+                    .disabled(!canLearnMore)
+                Button("Edit Mappings…", action: onOpenMappings)
+            }
+        } else {
+            Menu {
+                Button {
+                    onStartLearn()
+                } label: {
+                    Label("Learn Another CC…", systemImage: "antenna.radiowaves.left.and.right")
+                }
                 .disabled(!canLearnMore)
-            Button("Edit Mappings", action: onOpenMappings)
+
+                if !bindings.isEmpty {
+                    Section("Assigned Controllers") {
+                        ForEach(bindings) { item in
+                            Button(role: .destructive) {
+                                onUnbind(item.id)
+                            } label: {
+                                Label("Unbind \(item.detailLabel)", systemImage: "minus.circle")
+                            }
+                        }
+                        if bindings.count > 1 {
+                            Button(role: .destructive) {
+                                for item in bindings {
+                                    onUnbind(item.id)
+                                }
+                            } label: {
+                                Label("Unbind All (\(bindings.count))", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+                Button {
+                    onOpenMappings()
+                } label: {
+                    Label("Edit Depth & Curve…", systemImage: "slider.horizontal.3")
+                }
+            } label: {
+                pillLabel(tint: tint, highlighted: false)
+            }
+            .buttonStyle(.plain)
+            .help("Manage or unbind MIDI CC mappings for \(destinationName)")
+            .accessibilityLabel("MIDI mappings for \(destinationName)")
         }
     }
 }

@@ -231,4 +231,21 @@ struct PanelTests {
         let img = ImageRenderer(content: combined).cgImage
         #expect(img != nil)
     }
+
+    @MainActor
+    @Test("MIDIMapBadge renders idle, CC-standby, and multi-binding states")
+    func midiMapBadgeStatesRender() {
+        let item1 = MIDIMapBindingItem(id: UUID(), shortLabel: "CC74", detailLabel: "CC 74 (+12.0)")
+        let item2 = MIDIMapBindingItem(id: UUID(), shortLabel: "CC1", detailLabel: "CC 1 (+6.0)")
+        let row = HStack(spacing: 8) {
+            MIDIMapBadge(count: 0, destinationName: "Cutoff", onOpenMappings: {}, onStartLearn: {})
+            MIDIMapBadge(count: 0, destinationName: "Cutoff", isLearning: true, onOpenMappings: {}, onStartLearn: {})
+            MIDIMapBadge(count: 2, destinationName: "Cutoff", bindings: [item1, item2], onOpenMappings: {}, onStartLearn: {})
+        }
+        .instrumentTheme(StudioDarkTheme())
+        .frame(width: 360, height: 40)
+
+        let img = ImageRenderer(content: row).cgImage
+        #expect(img != nil)
+    }
 }
