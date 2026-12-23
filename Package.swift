@@ -8,9 +8,9 @@ let sharedSwiftSettings: [SwiftSetting] = [
 let package = Package(
     name: "MUIE",
     platforms: [
-        .macOS(.v26),
-        .macCatalyst(.v26),
-        .iOS(.v26),
+        .macOS(.v27),
+        .macCatalyst(.v27),
+        .iOS(.v27),
     ],
     products: [
         .library(name: "MUIE.Style", targets: ["Style"]),
@@ -20,6 +20,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/ars-tools/muge.git", branch: "experimental"),
+        .package(url: "https://github.com/ars-tools/mute.git", branch: "experimental"),
     ],
     targets: [
         .target(
@@ -35,7 +36,11 @@ let package = Package(
         ),
         .target(
             name: "Panels",
-            dependencies: ["Style", "Controls"],
+            dependencies: [
+                "Style",
+                "Controls",
+                .product(name: "MUTE.WSP", package: "mute"),
+            ],
             path: .some("Panels/Sources"),
             swiftSettings: sharedSwiftSettings
         ),
@@ -58,7 +63,12 @@ let package = Package(
         ),
         .testTarget(
             name: "PanelTests",
-            dependencies: ["Style", "Controls", "Panels"],
+            dependencies: [
+                "Style",
+                "Controls",
+                "Panels",
+                .product(name: "MUTE.WSP", package: "mute"),
+            ],
             path: .some("Panels/Tests"),
             swiftSettings: sharedSwiftSettings
         ),

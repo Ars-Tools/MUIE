@@ -1,0 +1,51 @@
+{
+  "originHash" : "dfb063fe2adb95189d9a5f67efd43a9190b4011434bbb159377443dafe6ffeee",
+  "pins" : [
+    {
+      "identity" : "fcikernel",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Ars-Tools/fcikernel",
+      "state" : {
+        "revision" : "38d2e8d1fb02134c094380278127a5d3af20a5c4",
+        "version" : "0.0.1"
+      }
+    },
+    {
+      "identity" : "muce",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ars-tools/muce",
+      "state" : {
+        "branch" : "release",
+        "revision" : "dd56206f4d1b8e187b9c53096f3752bc7827a633"
+      }
+    },
+    {
+      "identity" : "muge",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ars-tools/muge.git",
+      "state" : {
+        "branch" : "experimental",
+        "revision" : "92c88b36e6ea6160de283facd3f60569d46a169f"
+      }
+    },
+    {
+      "identity" : "muse",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ars-tools/muse",
+      "state" : {
+        "branch" : "release",
+        "revision" : "71a789e2623b76d4519fcf30e728f3125955d62d"
+      }
+    },
+    {
+      "identity" : "mute",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ars-tools/mute.git",
+      "state" : {
+        "branch" : "experimental",
+        "revision" : "d557ad5499908d5590fc899d1f8c60b53dd9bf45"
+      }
+    }
+  ],
+  "version" : 3
+}

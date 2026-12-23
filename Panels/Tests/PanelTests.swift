@@ -8,6 +8,20 @@ import Panels
 import Style
 import SwiftUI
 import Testing
+import WSP
+
+private enum MockSynthDestination: Int, MIDIModulationDestinationDescriptor {
+    case filterCutoff = 0
+    case oscillatorDetune = 1
+
+    var id: Int { rawValue }
+    var displayName: String { self == .filterCutoff ? "Filter Cutoff" : "Oscillator Detune" }
+    var unitSuffix: String { self == .filterCutoff ? "st" : "ct" }
+    var categoryTitle: String { "Synth Voice" }
+    var amountRange: ClosedRange<Double> { -24.0...24.0 }
+    var defaultAmount: Double { 12.0 }
+    func formatAmount(_ value: Double) -> String { String(format: "%+.1f %@", value, unitSuffix) }
+}
 
 @Suite("MUIE Audio UI Kit Tests")
 struct PanelTests {
@@ -157,5 +171,64 @@ struct PanelTests {
         let activeImg = ImageRenderer(content: activeBode).cgImage
         let bypassedImg = ImageRenderer(content: bypassedBode).cgImage
         #expect(activeImg != nil && bypassedImg != nil)
+    }
+
+    @Test("QWERTYKeyboardMapper tracks octave shifts without stuck notes and renders vanilla PerformanceDeck & ModulationMatrix")
+    @MainActor
+    func qwertyMapperAndVanillaDeckMatrix() {
+        var mapper = QWERTYKeyboardMapper(baseMIDI: 60, baseMIDIRange: 24...96, midiClampRange: 21...108)
+        var sounding = Set<Int>()
+        var sustain = false
+
+        // Press 'a' (C4 = 60), shift octave down via 'z' (baseMIDI -> 48), then release 'a':
+        // must release 60 cleanly rather than 48!
+        let d1 = mapper.handleKeyDown("a", onNoteOn: { sounding.insert($0) }, onSustainChanged: { sustain = $0 })
+        #expect(d1 && sounding == [60])
+        let d2 = mapper.handleKeyDown("z", onNoteOn: { sounding.insert($0) })
+        #expect(d2 && mapper.baseMIDI == 48 && mapper.heldNotes == [60])
+        let u1 = mapper.handleKeyUp("a", onNoteOff: { sounding.remove($0) })
+        #expect(u1 && sounding.isEmpty && mapper.heldNotes.isEmpty)
+
+        let spDown = mapper.handleKeyDown(" ", onNoteOn: { _ in }, onSustainChanged: { sustain = $0 })
+        #expect(spDown && sustain)
+        let spUp = mapper.handleKeyUp(" ", onNoteOff: { _ in }, onSustainChanged: { sustain = $0 })
+        #expect(spUp && !sustain)
+
+        var pb = 0.0
+        var mod = 0.5
+        var damper = 0.0
+        var togglePedal = false
+        let routes = [
+            MIDIModulationRoute(source: .cc(1), polarity: .unipolar, destination: MockSynthDestination.filterCutoff, amount: 12.0),
+        ]
+
+        let combined = VStack(spacing: 8) {
+            ModulationMatrixListView(
+                routes: routes,
+                liveSourceValue: { _ in 0.5 },
+                onUpdateRoute: { _ in },
+                onToggleLearn: { _ in },
+                onDeleteRoute: { _ in }
+            )
+            .frame(height: 120)
+
+            PerformanceDeck(
+                midiRange: 36...84,
+                baseMIDI: 36,
+                pitchBend: Binding(get: { pb }, set: { pb = $0 }),
+                modWheel: Binding(get: { mod }, set: { mod = $0 }),
+                pedals: [
+                    PedalDescriptor(name: "Damper", value: Binding(get: { damper }, set: { damper = $0 })),
+                    .toggle(name: "Hold", isOn: Binding(get: { togglePedal }, set: { togglePedal = $0 })),
+                ],
+                onNoteOn: { _, _ in },
+                onNoteOff: { _ in }
+            )
+        }
+        .instrumentTheme(StudioDarkTheme())
+        .frame(width: 900, height: 300)
+
+        let img = ImageRenderer(content: combined).cgImage
+        #expect(img != nil)
     }
 }
