@@ -397,19 +397,20 @@ public struct BodePlotView: View {
                     }
                     specFill.addLine(to: CGPoint(x: size.width, y: size.height))
                     specFill.closeSubpath()
+                    let specColor = curveAccent ?? s.secondaryAccent
                     if isSpectrumActive {
                         context.fill(
                             specFill,
                             with: .linearGradient(
                                 Gradient(colors: [
-                                    s.secondaryAccent.opacity(0.36),
-                                    s.secondaryAccent.opacity(0.04),
+                                    specColor.opacity(0.30),
+                                    specColor.opacity(0.04),
                                 ]),
                                 startPoint: CGPoint(x: 0, y: 0),
                                 endPoint: CGPoint(x: 0, y: size.height)
                             )
                         )
-                        context.stroke(specCurve, with: .color(s.secondaryAccent.opacity(0.92)), lineWidth: 1.35)
+                        context.stroke(specCurve, with: .color(specColor.opacity(0.75)), lineWidth: 1.25)
                     } else {
                         context.fill(specFill, with: .color(s.secondaryText.opacity(0.09)))
                         context.stroke(specCurve, with: .color(s.secondaryText.opacity(0.32)), lineWidth: 1.0)
@@ -453,7 +454,7 @@ public struct BodePlotView: View {
                 for h in handles {
                     let x = CGFloat(freqMap.toNormalized(h.frequencyHz)) * size.width
                     let y = (1.0 - CGFloat(dbMap.toNormalized(h.gainDB))) * size.height
-                    let col = s.color(for: h.accentRole).opacity(handleOpacity)
+                    let col = (curveAccent ?? s.color(for: h.accentRole)).opacity(handleOpacity)
 
                     if h.isSelected {
                         let halo = CGRect(x: x - 10.5, y: y - 10.5, width: 21, height: 21)
