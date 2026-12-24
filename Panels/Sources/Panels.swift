@@ -305,8 +305,24 @@ public struct BodeBandHandle: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A secondary magnitude response drawn underneath the editable curve (e.g. other channels of a rack).
+public struct BodeOverlayCurve: Identifiable, Sendable {
+    public var id: Int
+    public var curveDB: [Double]
+    public var color: Color
+    public var isBypassed: Bool
+
+    public init(id: Int, curveDB: [Double], color: Color, isBypassed: Bool = false) {
+        self.id = id
+        self.curveDB = curveDB
+        self.color = color
+        self.isBypassed = isBypassed
+    }
+}
+
 public struct BodePlotView: View {
     public let responseCurveDB: [Double]
+    public var overlayCurves: [BodeOverlayCurve]
     @Binding public var handles: [BodeBandHandle]
     public var dbRange: ClosedRange<Double>
     public var freqRange: ClosedRange<Double>
@@ -334,9 +350,11 @@ public struct BodePlotView: View {
         curveAccent: Color? = nil,
         onSelectHandle: ((Int) -> Void)? = nil,
         onBeginEdit: (() -> Void)? = nil,
-        onEndEdit: (() -> Void)? = nil
+        onEndEdit: (() -> Void)? = nil,
+        overlayCurves: [BodeOverlayCurve] = []
     ) {
         self.responseCurveDB = responseCurveDB
+        self.overlayCurves = overlayCurves
         self._handles = handles
         self.dbRange = dbRange
         self.freqRange = freqRange
@@ -415,6 +433,20 @@ public struct BodePlotView: View {
                         context.fill(specFill, with: .color(s.secondaryText.opacity(0.09)))
                         context.stroke(specCurve, with: .color(s.secondaryText.opacity(0.32)), lineWidth: 1.0)
                     }
+                }
+
+                for overlay in overlayCurves where overlay.curveDB.count >= 2 {
+                    var path = Path()
+                    for (i, db) in overlay.curveDB.enumerated() {
+                        let point = CGPoint(
+                            x: CGFloat(i) / CGFloat(overlay.curveDB.count - 1) * size.width,
+                            y: (1.0 - CGFloat(dbMap.toNormalized(db))) * size.height
+                        )
+                        if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                    }
+                    let dash: [CGFloat] = overlay.isBypassed ? [3, 3] : []
+                    context.stroke(path, with: .color(overlay.color.opacity(overlay.isBypassed ? 0.35 : 0.70)),
+                                   style: StrokeStyle(lineWidth: 1.1, dash: dash))
                 }
 
                 if responseCurveDB.count >= 2 {

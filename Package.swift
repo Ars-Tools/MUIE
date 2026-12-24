@@ -53,6 +53,8 @@ let package = Package(
             path: .some("Visualizers/Sources"),
             resources: [
                 .copy("Visualizers.metal"),
+                .copy("TachometerShared.metal"),
+                .copy("Tachometer.metal"),
             ],
             swiftSettings: sharedSwiftSettings,
             linkerSettings: [

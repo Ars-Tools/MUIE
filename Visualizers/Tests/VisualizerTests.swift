@@ -8,6 +8,7 @@ import Foundation
 import ImageIO
 import Metal
 import Style
+import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 import Visualizers
@@ -158,5 +159,57 @@ struct VisualizerTests {
         }
         #expect(abs(maxIdx - expectedCol) <= 2)
         #expect(maxVal > -8.0 && maxVal < 0.0)
+    }
+
+    @Test("Tachometer needle ballistics: fast attack, slow release, peak hold then fall")
+    func tachometerBallistics() {
+        let b = TachometerBallistics(attackSeconds: 0.01, releaseSeconds: 0.3, peakHoldSeconds: 0.5, peakFallPerSecond: 1)
+        var needle = TachometerNeedle()
+        needle.advance(toward: 1, by: 0.01, ballistics: b)
+        #expect(abs(needle.position - (1 - exp(-1))) < 1e-9)
+        #expect(needle.peak == 1)
+        let top = needle.position
+        needle.advance(toward: 0, by: 0.01, ballistics: b)
+        #expect(top - needle.position < 0.05 * top)
+        needle.advance(toward: 0, by: 0.6, ballistics: b)
+        #expect(needle.peak == 1)
+        needle.advance(toward: 0, by: 0.25, ballistics: b)
+        #expect(abs(needle.peak - 0.75) < 1e-9)
+        #expect(abs(TachometerRenderer.needleAngle(normalized: 0.5, sweepDegrees: 240)) < 1e-12)
+        #expect(abs(TachometerRenderer.needleAngle(normalized: 1, sweepDegrees: 240) - 2 * .pi / 3) < 1e-12)
+    }
+
+    @Test("Offscreen tachometer places the needle at the mapped angle and falls back from a broken style")
+    func tachometerOffscreenNeedle() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let broken = TachometerStyle(id: "broken", shaderSource: "this is not metal", fragmentFunction: "fs_none")
+        let renderer = try #require(TachometerRenderer(style: broken, device: device))
+        #expect(!renderer.usesCustomShader)
+        renderer.range = 0...24
+        renderer.apply(palette: TachometerPalette(
+            background: .black, face: .black, bezel: .black, tick: .black,
+            needle: Color(red: 1, green: 0, blue: 0), warning: .black, peak: .black))
+
+        func redAtTip(_ value: Double) throws -> Bool {
+            let size = 256
+            let image = try #require(renderer.renderOffscreenCGImage(width: size, height: size, value: value))
+            let data = try #require(image.dataProvider?.data)
+            let bytes = try #require(CFDataGetBytePtr(data))
+            let theta = TachometerRenderer.needleAngle(normalized: renderer.normalized(value), sweepDegrees: 240)
+            let half = Double(size) / 2
+            let x = Int(half + sin(theta) * 0.6 * half)
+            let y = Int(half - cos(theta) * 0.6 * half)
+            let i = (y * image.bytesPerRow) + x * 4
+            return bytes[i + 2] > 160 && bytes[i + 1] < 60
+        }
+        #expect(try redAtTip(18))
+        #expect(try redAtTip(3))
+        let image = try #require(renderer.renderOffscreenCGImage(width: 256, height: 256, value: 18))
+        let data = try #require(image.dataProvider?.data)
+        let bytes = try #require(CFDataGetBytePtr(data))
+        // Value 3 points to the lower left; with the needle at 18 that pixel stays dark.
+        let theta = TachometerRenderer.needleAngle(normalized: 3.0 / 24.0, sweepDegrees: 240)
+        let x = Int(128 + sin(theta) * 0.6 * 128), y = Int(128 - cos(theta) * 0.6 * 128)
+        #expect(bytes[y * image.bytesPerRow + x * 4 + 2] < 60)
     }
 }
