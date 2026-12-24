@@ -314,6 +314,7 @@ public struct BodePlotView: View {
     public var spectrumDBRange: ClosedRange<Double>
     public var isSpectrumActive: Bool
     public var isBypassed: Bool
+    public var curveAccent: Color?
     public var onSelectHandle: ((Int) -> Void)?
     public var onBeginEdit: (() -> Void)?
     public var onEndEdit: (() -> Void)?
@@ -330,6 +331,7 @@ public struct BodePlotView: View {
         spectrumDBRange: ClosedRange<Double> = -84.0 ... -6.0,
         isSpectrumActive: Bool = false,
         isBypassed: Bool = false,
+        curveAccent: Color? = nil,
         onSelectHandle: ((Int) -> Void)? = nil,
         onBeginEdit: (() -> Void)? = nil,
         onEndEdit: (() -> Void)? = nil
@@ -342,6 +344,7 @@ public struct BodePlotView: View {
         self.spectrumDBRange = spectrumDBRange
         self.isSpectrumActive = isSpectrumActive
         self.isBypassed = isBypassed
+        self.curveAccent = curveAccent
         self.onSelectHandle = onSelectHandle
         self.onBeginEdit = onBeginEdit
         self.onEndEdit = onEndEdit
@@ -431,16 +434,18 @@ public struct BodePlotView: View {
                     }
                     fill.addLine(to: CGPoint(x: size.width, y: zeroY))
                     fill.closeSubpath()
+                    let activeCurveColor = curveAccent ?? s.highlightBright
+                    let activeFillColor = curveAccent ?? s.primaryAccent
                     if isBypassed {
-                        context.fill(fill, with: .color(s.primaryAccent.opacity(0.05)))
+                        context.fill(fill, with: .color(activeFillColor.opacity(0.05)))
                         context.stroke(
                             curve,
                             with: .color(s.secondaryText.opacity(0.40)),
                             style: StrokeStyle(lineWidth: 1.15, dash: [4, 3])
                         )
                     } else {
-                        context.fill(fill, with: .color(s.primaryAccent.opacity(0.16)))
-                        context.stroke(curve, with: .color(s.highlightBright), lineWidth: 1.6)
+                        context.fill(fill, with: .color(activeFillColor.opacity(0.16)))
+                        context.stroke(curve, with: .color(activeCurveColor), lineWidth: 1.6)
                     }
                 }
 
