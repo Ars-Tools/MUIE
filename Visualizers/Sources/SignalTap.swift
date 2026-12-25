@@ -20,11 +20,18 @@ public enum SpectrogramOrientation: Int32, Sendable, CaseIterable {
 
 /// Lock-free Single-Producer / Multi-Consumer audio ring buffer + cached vDSP FFT analyzer.
 /// `pushMono` / `pushStereo` are 100% real-time safe (zero heap allocations, zero locks, zero ARC).
+///
+/// With `maxChannels == 1` (default) multi-channel pushes are downmixed to one ring.
+/// With `maxChannels > 1` every channel keeps its own ring: the spectrum is the mean of the
+/// per-channel power spectra (no inter-channel phase cancellation) and the waveform is the downmix.
 public final class AudioTap: @unchecked Sendable {
     public let capacity: Int
+    public let maxChannels: Int
     private let mask: Int
     private let ringPtr: UnsafeMutablePointer<Float>
     private let writeIndexPtr: UnsafeMutablePointer<Int64>
+    /// Channel rings written by the latest push (`1 ... maxChannels`).
+    private let activeChannelsPtr: UnsafeMutablePointer<Int>
 
     public let fftSize: Int
     private let halfFFT: Int
@@ -35,17 +42,21 @@ public final class AudioTap: @unchecked Sendable {
     private var splitReal: [Float]
     private var splitImag: [Float]
     private var magScratch: [Float]
+    private var powerScratch: [Float]
     private var smoothedDB: [Float]
     private var peakHoldDB: [Float]
 
-    public init(capacityPowerOfTwo: Int = 32_768, fftSize: Int = 2_048) {
+    public init(capacityPowerOfTwo: Int = 32_768, fftSize: Int = 2_048, maxChannels: Int = 1) {
         let cap = max(4_096, 1 << Int(ceil(log2(Double(max(4_096, capacityPowerOfTwo))))))
         self.capacity = cap
+        self.maxChannels = max(1, maxChannels)
         self.mask = cap - 1
-        self.ringPtr = .allocate(capacity: cap)
-        self.ringPtr.initialize(repeating: 0.0, count: cap)
+        self.ringPtr = .allocate(capacity: cap * self.maxChannels)
+        self.ringPtr.initialize(repeating: 0.0, count: cap * self.maxChannels)
         self.writeIndexPtr = .allocate(capacity: 1)
         self.writeIndexPtr.initialize(to: 0)
+        self.activeChannelsPtr = .allocate(capacity: 1)
+        self.activeChannelsPtr.initialize(to: 1)
 
         let nFFT = max(256, 1 << Int(round(log2(Double(max(256, fftSize))))))
         self.fftSize = nFFT
@@ -60,6 +71,7 @@ public final class AudioTap: @unchecked Sendable {
         self.splitReal = [Float](repeating: 0, count: nFFT / 2)
         self.splitImag = [Float](repeating: 0, count: nFFT / 2)
         self.magScratch = [Float](repeating: 0, count: nFFT / 2)
+        self.powerScratch = [Float](repeating: 0, count: nFFT / 2)
         self.smoothedDB = [Float](repeating: -100.0, count: nFFT / 2)
         self.peakHoldDB = [Float](repeating: -100.0, count: nFFT / 2)
     }
@@ -70,6 +82,7 @@ public final class AudioTap: @unchecked Sendable {
         }
         ringPtr.deallocate()
         writeIndexPtr.deallocate()
+        activeChannelsPtr.deallocate()
     }
 
     // MARK: - Real-Time Audio Thread Producers (Zero-Alloc, Lock-Free)
@@ -82,6 +95,7 @@ public final class AudioTap: @unchecked Sendable {
             ringPtr[Int(w) & mask] = samples[i]
             w &+= 1
         }
+        activeChannelsPtr.pointee = 1
         OSMemoryBarrier()
         writeIndexPtr.pointee = w
     }
@@ -90,9 +104,20 @@ public final class AudioTap: @unchecked Sendable {
     public func pushStereo(left: UnsafePointer<Float>, right: UnsafePointer<Float>, count: Int) {
         guard count > 0 else { return }
         var w = writeIndexPtr.pointee
-        for i in 0..<count {
-            ringPtr[Int(w) & mask] = 0.5 * (left[i] + right[i])
-            w &+= 1
+        if maxChannels >= 2 {
+            let r = ringPtr.advanced(by: capacity)
+            for i in 0..<count {
+                ringPtr[Int(w) & mask] = left[i]
+                r[Int(w) & mask] = right[i]
+                w &+= 1
+            }
+            activeChannelsPtr.pointee = 2
+        } else {
+            for i in 0..<count {
+                ringPtr[Int(w) & mask] = 0.5 * (left[i] + right[i])
+                w &+= 1
+            }
+            activeChannelsPtr.pointee = 1
         }
         OSMemoryBarrier()
         writeIndexPtr.pointee = w
@@ -107,6 +132,23 @@ public final class AudioTap: @unchecked Sendable {
         }
         if channels.count == 2 {
             pushStereo(left: UnsafePointer(channels[0]), right: UnsafePointer(channels[1]), count: count)
+            return
+        }
+        if maxChannels >= 2 {
+            let n = min(channels.count, maxChannels)
+            let w0 = writeIndexPtr.pointee
+            for ch in 0..<n {
+                let src = channels[ch]
+                let ring = ringPtr.advanced(by: ch * capacity)
+                var w = w0
+                for i in 0..<count {
+                    ring[Int(w) & mask] = src[i]
+                    w &+= 1
+                }
+            }
+            activeChannelsPtr.pointee = n
+            OSMemoryBarrier()
+            writeIndexPtr.pointee = w0 &+ Int64(count)
             return
         }
         let invCh = 1.0 / Float(channels.count)
@@ -125,6 +167,16 @@ public final class AudioTap: @unchecked Sendable {
 
     // MARK: - UI / Metal Consumer Snapshots
 
+    /// Downmixed sample at absolute ring position `index` across the active channel rings.
+    @inline(__always)
+    private func sample(_ index: Int64, channels: Int) -> Float {
+        let slot = Int(index) & mask
+        guard channels > 1 else { return ringPtr[slot] }
+        var sum: Float = 0
+        for ch in 0..<channels { sum += ringPtr[ch * capacity + slot] }
+        return sum / Float(channels)
+    }
+
     public func copyWaveform(count frameCount: Int, trigger: TriggerMode = .risingZeroCrossing) -> [Float] {
         let n = max(32, min(capacity / 2, frameCount))
         var out = [Float](repeating: 0, count: n)
@@ -137,11 +189,12 @@ public final class AudioTap: @unchecked Sendable {
         guard n > 0 else { return }
         OSMemoryBarrier()
         let w = writeIndexPtr.pointee
+        let active = min(maxChannels, max(1, activeChannelsPtr.pointee))
 
         if trigger == .freeRun {
             let start = w - Int64(n)
             for i in 0..<n {
-                destination[i] = ringPtr[Int(start + Int64(i)) & mask]
+                destination[i] = sample(start + Int64(i), channels: active)
             }
             return
         }
@@ -150,8 +203,8 @@ public final class AudioTap: @unchecked Sendable {
         let baseStart = w - Int64(n + searchSpan)
         var triggerOffset = searchSpan
         for offset in stride(from: searchSpan - 1, through: 1, by: -1) {
-            let s0 = ringPtr[Int(baseStart + Int64(offset - 1)) & mask]
-            let s1 = ringPtr[Int(baseStart + Int64(offset)) & mask]
+            let s0 = sample(baseStart + Int64(offset - 1), channels: active)
+            let s1 = sample(baseStart + Int64(offset), channels: active)
             if s0 <= 0.0 && s1 > 0.0 {
                 triggerOffset = offset - 1
                 break
@@ -160,7 +213,7 @@ public final class AudioTap: @unchecked Sendable {
 
         let start = baseStart + Int64(triggerOffset)
         for i in 0..<n {
-            destination[i] = ringPtr[Int(start + Int64(i)) & mask]
+            destination[i] = sample(start + Int64(i), channels: active)
         }
     }
 
@@ -174,25 +227,33 @@ public final class AudioTap: @unchecked Sendable {
 
         OSMemoryBarrier()
         let w = writeIndexPtr.pointee
+        let active = min(maxChannels, max(1, activeChannelsPtr.pointee))
         let start = w - Int64(fftSize)
-        for i in 0..<fftSize {
-            timeScratch[i] = ringPtr[Int(start + Int64(i)) & mask]
-        }
-
-        vDSP_vmul(timeScratch, 1, hannWindow, 1, &timeScratch, 1, vDSP_Length(fftSize))
-
-        splitReal.withUnsafeMutableBufferPointer { rBuf in
-            splitImag.withUnsafeMutableBufferPointer { iBuf in
-                var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
-                timeScratch.withUnsafeBytes { rawBytes in
-                    let cPtr = rawBytes.bindMemory(to: DSPComplex.self).baseAddress!
-                    vDSP_ctoz(cPtr, 2, &split, 1, vDSP_Length(halfFFT))
-                }
-                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
-                split.imagp[0] = 0.0
-                vDSP_zvmags(&split, 1, &magScratch, 1, vDSP_Length(halfFFT))
+        let half = vDSP_Length(halfFFT)
+        vDSP_vclr(&powerScratch, 1, half)
+        for ch in 0..<active {
+            let ring = ringPtr.advanced(by: ch * capacity)
+            for i in 0..<fftSize {
+                timeScratch[i] = ring[Int(start + Int64(i)) & mask]
             }
+            vDSP_vmul(timeScratch, 1, hannWindow, 1, &timeScratch, 1, vDSP_Length(fftSize))
+            splitReal.withUnsafeMutableBufferPointer { rBuf in
+                splitImag.withUnsafeMutableBufferPointer { iBuf in
+                    var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
+                    timeScratch.withUnsafeBytes { rawBytes in
+                        let cPtr = rawBytes.bindMemory(to: DSPComplex.self).baseAddress!
+                        vDSP_ctoz(cPtr, 2, &split, 1, half)
+                    }
+                    vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
+                    split.imagp[0] = 0.0
+                    vDSP_zvmags(&split, 1, &magScratch, 1, half)
+                }
+            }
+            vDSP_vadd(powerScratch, 1, magScratch, 1, &powerScratch, 1, half)
         }
+        // Mean of the per-channel power spectra.
+        var invActive = 1.0 / Float(active)
+        vDSP_vsmul(powerScratch, 1, &invActive, &magScratch, 1, half)
 
         let normScale = powf(2.0 / Float(fftSize), 2.0)
         let floorPower: Float = 1.0e-10

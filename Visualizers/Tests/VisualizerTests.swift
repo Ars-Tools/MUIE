@@ -161,6 +161,36 @@ struct VisualizerTests {
         #expect(maxVal > -8.0 && maxVal < 0.0)
     }
 
+    @Test("Multi-channel AudioTap averages per-channel power: antiphase mics do not cancel")
+    func multiChannelPowerAverage() {
+        let sr = 48_000.0
+        let n = 4_096
+        let a = (0..<n).map { Float(0.5 * sin(2.0 * .pi * 1_000.0 * Double($0) / sr)) }
+        let b = a.map { -$0 }
+        func peakDB(_ tap: AudioTap) -> Double {
+            var x = a, y = b, z = a
+            x.withUnsafeMutableBufferPointer { p0 in
+                y.withUnsafeMutableBufferPointer { p1 in
+                    z.withUnsafeMutableBufferPointer { p2 in
+                        let ptrs = [p0.baseAddress!, p1.baseAddress!, p2.baseAddress!]
+                        ptrs.withUnsafeBufferPointer { tap.pushChannels($0, count: n) }
+                    }
+                }
+            }
+            return tap.computeLogSpectrumDB(columns: 161, sampleRate: sr, smoothing: 0).max() ?? -200
+        }
+        let downmix = peakDB(AudioTap(capacityPowerOfTwo: 16_384, fftSize: 4_096))
+        let power = peakDB(AudioTap(capacityPowerOfTwo: 16_384, fftSize: 4_096, maxChannels: 4))
+        // Downmix (a - a + a) / 3 is one third of the amplitude (-9.5 dB); power average keeps the full level.
+        #expect(abs(power - downmix - 20 * log10(3.0)) < 0.5)
+        let mono = AudioTap(capacityPowerOfTwo: 16_384, fftSize: 4_096, maxChannels: 4)
+        a.withUnsafeBufferPointer { mono.pushMono($0.baseAddress!, count: n) }
+        let monoPeak = mono.computeLogSpectrumDB(columns: 161, sampleRate: sr, smoothing: 0).max() ?? -200
+        #expect(abs(monoPeak - power) < 0.5)
+        // Waveform stays the downmix.
+        #expect(abs(mono.copyWaveform(count: 64, trigger: .freeRun)[10] - a[n - 64 + 10]) < 1e-6)
+    }
+
     @Test("Tachometer needle ballistics: fast attack, slow release, peak hold then fall")
     func tachometerBallistics() {
         let b = TachometerBallistics(attackSeconds: 0.01, releaseSeconds: 0.3, peakHoldSeconds: 0.5, peakFallPerSecond: 1)
