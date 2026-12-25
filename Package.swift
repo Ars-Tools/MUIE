@@ -55,6 +55,7 @@ let package = Package(
                 .copy("Visualizers.metal"),
                 .copy("TachometerShared.metal"),
                 .copy("Tachometer.metal"),
+                .copy("VUMeter.metal"),
             ],
             swiftSettings: sharedSwiftSettings,
             linkerSettings: [

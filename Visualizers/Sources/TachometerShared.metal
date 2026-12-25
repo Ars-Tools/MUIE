@@ -96,3 +96,49 @@ inline float tach_arc(float2 p, float sweep, float u0, float u1, float r0, float
     float band = smoothstep(r0 - aa, r0 + aa, r) * (1.0f - smoothstep(r1 - aa, r1 + aa, r));
     return ang * band;
 }
+
+// ---------------------------------------------------------------------------------------------
+// VU meter helpers (`VUMeterView`). The face is a wide window onto a long arc whose pivot sits
+// below the bottom edge. Dial space: origin at the viewport centre, y up, 1 = half the height.
+// `VUMeterGeometry` in VUMeter.swift mirrors these constants for the SwiftUI scale labels.
+// ---------------------------------------------------------------------------------------------
+
+constant float VU_PIVOT_Y = -1.62f;   // needle pivot, below the visible window
+constant float VU_SCALE_R = 2.14f;    // radius of the printed scale baseline from the pivot
+
+inline float2 vu_dial_point(float2 uv, float2 viewport) {
+    return (uv - 0.5f) * viewport / max(1.0f, 0.5f * viewport.y);
+}
+
+// Standard VU scale: needle position is linear in RMS voltage, full scale = +3 VU (141 %).
+inline float vu_position(float vu_db) {
+    return clamp(exp10(vu_db * 0.05f) / 1.4125375f, 0.0f, 1.0f);
+}
+
+// Antialiased radial mark at normalized scale position `u` between radii r0 .. r1 from the pivot.
+inline float vu_mark(float2 q, float sweep, float u, float r0, float r1, float halfWidth) {
+    float2 d = tach_direction(tach_needle_theta(u, sweep));
+    float dist = tach_segment(q, d * r0, d * r1);
+    float aa = max(fwidth(dist), 1.0e-4f);
+    return 1.0f - smoothstep(halfWidth - aa, halfWidth + aa, dist);
+}
+
+// The printed VU scale: major marks at -20 .. +3 VU, minor marks between, and the 0 .. 100 %
+// voltage ticks below the baseline. Returns (marks, red-zone marks) coverage.
+inline float2 vu_scale_marks(float2 q, float sweep) {
+    const float majors[11] = { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f };
+    const float minors[8] = { -15.0f, -8.5f, -6.0f, -4.0f, -2.5f, -1.5f, -0.5f, 0.5f };
+    float black = 0.0f, red = 0.0f;
+    for (int i = 0; i < 11; ++i) {
+        float m = vu_mark(q, sweep, vu_position(majors[i]), VU_SCALE_R, VU_SCALE_R + 0.16f, 0.011f);
+        if (majors[i] > 0.0f) red = max(red, m); else black = max(black, m);
+    }
+    for (int i = 0; i < 8; ++i) {
+        float m = vu_mark(q, sweep, vu_position(minors[i]), VU_SCALE_R, VU_SCALE_R + 0.085f, 0.007f);
+        if (minors[i] > 0.0f) red = max(red, m); else black = max(black, m);
+    }
+    for (int i = 0; i <= 5; ++i) {
+        black = max(black, vu_mark(q, sweep, float(i) * 0.2f / 1.4125375f, VU_SCALE_R - 0.10f, VU_SCALE_R, 0.008f));
+    }
+    return float2(black, red);
+}

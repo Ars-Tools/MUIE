@@ -212,4 +212,43 @@ struct VisualizerTests {
         let x = Int(128 + sin(theta) * 0.6 * 128), y = Int(128 - cos(theta) * 0.6 * 128)
         #expect(bytes[y * image.bytesPerRow + x * 4 + 2] < 60)
     }
+
+    @Test("VU scale is linear in RMS voltage with 0 VU at 70.8 % and 300 ms needle integration")
+    func vuMeterScaleAndBallistics() {
+        #expect(abs(VUMeterScale.position(vu: 3) - 1) < 1e-12)
+        #expect(abs(VUMeterScale.position(vu: 0) - 1 / VUMeterScale.fullScale) < 1e-12)
+        #expect(abs(VUMeterScale.position(vu: -20) - 0.1 / VUMeterScale.fullScale) < 1e-12)
+        #expect(VUMeterScale.position(vu: -.infinity) == 0)
+        #expect(VUMeterScale.position(vu: 12) == 1)
+        var needle = TachometerNeedle()
+        needle.advance(toward: 1, by: 0.3, ballistics: VUMeterScale.ballistics)
+        #expect(needle.position > 0.98 && needle.position < 0.995)
+    }
+
+    @Test("Offscreen VU meter draws the needle from the hidden pivot and falls back from a broken style")
+    func vuMeterOffscreenNeedle() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let broken = TachometerStyle(id: "vu.broken", shaderSource: "not metal", fragmentFunction: "fs_none",
+                                     sweepDegrees: VUMeterGeometry.sweepDegrees)
+        let renderer = try #require(TachometerRenderer.vuMeter(style: broken, device: device))
+        #expect(!renderer.usesCustomShader)
+        renderer.apply(palette: TachometerPalette(
+            background: .black, face: .black, bezel: .black, tick: .black,
+            needle: Color(red: 1, green: 0, blue: 0), warning: .black, peak: .black))
+        let size = CGSize(width: 370, height: 200)
+
+        func red(at vu: Double, needleAt needleVU: Double) throws -> Bool {
+            let image = try #require(renderer.renderOffscreenCGImage(
+                width: Int(size.width), height: Int(size.height), value: VUMeterScale.position(vu: needleVU)))
+            let data = try #require(image.dataProvider?.data)
+            let bytes = try #require(CFDataGetBytePtr(data))
+            let pt = VUMeterGeometry.point(normalized: VUMeterScale.position(vu: vu), radius: 1.9,
+                                           sweepDegrees: VUMeterGeometry.sweepDegrees, in: size)
+            let i = Int(pt.y) * image.bytesPerRow + Int(pt.x) * 4
+            return bytes[i + 2] > 160 && bytes[i + 1] < 60
+        }
+        #expect(try red(at: 0, needleAt: 0))
+        #expect(try red(at: -10, needleAt: -10))
+        #expect(try !red(at: -10, needleAt: 0))
+    }
 }

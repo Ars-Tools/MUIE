@@ -186,7 +186,10 @@ public final class TachometerRenderer: @unchecked Sendable {
     /// Declarations every tachometer fragment compiles against.
     public static var sharedHeaderSource: String? { resource("TachometerShared") }
 
-    public init?(style: TachometerStyle = .standard, device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) {
+    /// - Parameter builtIn: resource name and fragment of the built-in face used when the style's
+    ///   shader is missing or fails to compile (`Tachometer` / `fs_tachometer`, or `VUMeter` / `fs_vu_meter`).
+    public init?(style: TachometerStyle = .standard, device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(),
+                 builtIn: (resource: String, fragment: String) = ("Tachometer", "fs_tachometer")) {
         guard let ctx = Metal4Context(device: device, slotCount: 3, label: "MUIE.Tachometer"),
               let header = Self.sharedHeaderSource,
               let compiler = ctx.makeCompiler() else { return nil }
@@ -203,7 +206,7 @@ public final class TachometerRenderer: @unchecked Sendable {
                                           compiler: compiler)
         }
         let custom = style.shaderSource.flatMap { build(source: $0, fragment: style.fragmentFunction) }
-        guard let pso = custom ?? Self.resource("Tachometer").flatMap({ build(source: $0, fragment: "fs_tachometer") }),
+        guard let pso = custom ?? Self.resource(builtIn.resource).flatMap({ build(source: $0, fragment: builtIn.fragment) }),
               let uBuf = ctx.device.makeBuffer(length: Self.uniformStride * ctx.slotCount, options: .storageModeShared),
               let table = ctx.makeArgumentTable(maxBufferCount: 1) else { return nil }
         usesCustomShader = custom != nil
