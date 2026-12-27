@@ -205,8 +205,7 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
 
     static func loadPackageLibrary(
         context: Metal4Context,
-        bundle: Bundle = .module,
-        compiler: any MTL4Compiler
+        bundle: Bundle = .module
     ) -> (any MTLLibrary)? {
         let key = PackageLibraryKey(
             bundleID: bundle.bundleIdentifier ?? bundle.bundlePath,
@@ -215,17 +214,9 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
         if let cached = packageLibraries.withLock({ $0[key] }) {
             return cached
         }
-        let resolved: (any MTLLibrary)? = {
-            if let prebuilt = try? context.device.makeDefaultLibrary(bundle: bundle) {
-                return prebuilt
-            }
-            guard let url = bundle.url(forResource: "Visualizers", withExtension: "metal"),
-                  let source = try? String(contentsOf: url, encoding: .utf8) else {
-                return nil
-            }
-            return context.makeLibrary(source: source, name: "MUIE.Visualizers", compiler: compiler)
-        }()
-        guard let library = resolved else { return nil }
+        guard let library = try? context.device.makeDefaultLibrary(bundle: bundle) else {
+            return nil
+        }
         return packageLibraries.withLock { table in
             if let existing = table[key] { return existing }
             table[key] = library
@@ -284,7 +275,7 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
             provided: compiler,
             observer: compilerObserver,
             { comp -> (any MTLRenderPipelineState)? in
-                guard let library = Self.loadPackageLibrary(context: ctx, bundle: .module, compiler: comp) else {
+                guard let library = Self.loadPackageLibrary(context: ctx, bundle: .module) else {
                     return nil
                 }
                 return ctx.makeRenderPipeline(

@@ -304,8 +304,8 @@ struct VisualizerTests {
         let secondRenderer: MetalVisualizerRenderer? = autoreleasepool {
             MetalVisualizerRenderer.withScopedCompiler(context: viz.metal4) { compiler in
                 secondCompiler = compiler
-                libA = MetalVisualizerRenderer.loadPackageLibrary(context: viz.metal4, compiler: compiler)
-                libB = MetalVisualizerRenderer.loadPackageLibrary(context: viz.metal4, compiler: compiler)
+                libA = MetalVisualizerRenderer.loadPackageLibrary(context: viz.metal4)
+                libB = MetalVisualizerRenderer.loadPackageLibrary(context: viz.metal4)
                 return MetalVisualizerRenderer(mode: .spectrum, device: device, compiler: compiler)
             }
         }
