@@ -9,6 +9,7 @@ import Metal
 import QuartzCore
 import Style
 import SwiftUI
+import Synchronization
 import Viewport
 import simd
 #if os(macOS)
@@ -195,20 +196,80 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
     private let historyRows: Int = 256
     private var spectrogramWriteRow: Int = 0
 
-    public init?(mode: Mode, device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(), tap: AudioTap? = nil) {
+    private struct PackageLibraryKey: Hashable {
+        let bundleID: String
+        let deviceID: UInt64
+    }
+
+    private static let packageLibraries = Mutex<[PackageLibraryKey: any MTLLibrary]>([:])
+
+    static func loadPackageLibrary(
+        context: Metal4Context,
+        bundle: Bundle = .module,
+        compiler: any MTL4Compiler
+    ) -> (any MTLLibrary)? {
+        let key = PackageLibraryKey(
+            bundleID: bundle.bundleIdentifier ?? bundle.bundlePath,
+            deviceID: context.device.registryID
+        )
+        if let cached = packageLibraries.withLock({ $0[key] }) {
+            return cached
+        }
+        let resolved: (any MTLLibrary)? = {
+            if let prebuilt = try? context.device.makeDefaultLibrary(bundle: bundle) {
+                return prebuilt
+            }
+            guard let url = bundle.url(forResource: "Visualizers", withExtension: "metal"),
+                  let source = try? String(contentsOf: url, encoding: .utf8) else {
+                return nil
+            }
+            return context.makeLibrary(source: source, name: "MUIE.Visualizers", compiler: compiler)
+        }()
+        guard let library = resolved else { return nil }
+        return packageLibraries.withLock { table in
+            if let existing = table[key] { return existing }
+            table[key] = library
+            return library
+        }
+    }
+
+    static func withScopedCompiler<R>(
+        context: Metal4Context,
+        provided: (any MTL4Compiler)? = nil,
+        observer: ((any MTL4Compiler) -> Void)? = nil,
+        _ body: (any MTL4Compiler) -> R?
+    ) -> R? {
+        if let provided {
+            observer?(provided)
+            return body(provided)
+        }
+        return autoreleasepool {
+            guard let transient = context.makeCompiler() else { return nil }
+            observer?(transient)
+            return body(transient)
+        }
+    }
+
+    public convenience init?(
+        mode: Mode,
+        device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(),
+        tap: AudioTap? = nil,
+        compiler: (any MTL4Compiler)? = nil
+    ) {
+        self.init(mode: mode, device: device, tap: tap, compiler: compiler, compilerObserver: nil)
+    }
+
+    init?(
+        mode: Mode,
+        device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(),
+        tap: AudioTap? = nil,
+        compiler: (any MTL4Compiler)? = nil,
+        compilerObserver: ((any MTL4Compiler) -> Void)? = nil
+    ) {
         guard let ctx = Metal4Context(device: device, slotCount: 3, label: "MUIE.Visualizers") else { return nil }
         self.metal4 = ctx
         self.mode = mode
         self.tap = tap
-
-        let lib: (any MTLLibrary)? = {
-            if let url = Bundle.module.url(forResource: "Visualizers", withExtension: "metal"),
-               let src = try? String(contentsOf: url, encoding: .utf8),
-               let compiled = ctx.makeLibrary(source: src, name: "MUIE.Visualizers") {
-                return compiled
-            }
-            return try? ctx.device.makeDefaultLibrary(bundle: .module)
-        }()
 
         let fragName: String = {
             switch mode {
@@ -218,15 +279,25 @@ public final class MetalVisualizerRenderer: @unchecked Sendable {
             }
         }()
 
-        guard let library = lib,
-              let pso = ctx.makeRenderPipeline(
-                  library: library,
-                  vertex: "vs_visualizer_quad",
-                  fragment: fragName,
-                  pixelFormat: .bgra8Unorm,
-                  sampleCount: 1,
-                  alphaBlend: false
-              ),
+        guard let pso = Self.withScopedCompiler(
+            context: ctx,
+            provided: compiler,
+            observer: compilerObserver,
+            { comp -> (any MTLRenderPipelineState)? in
+                guard let library = Self.loadPackageLibrary(context: ctx, bundle: .module, compiler: comp) else {
+                    return nil
+                }
+                return ctx.makeRenderPipeline(
+                    library: library,
+                    vertex: "vs_visualizer_quad",
+                    fragment: fragName,
+                    pixelFormat: .bgra8Unorm,
+                    sampleCount: 1,
+                    alphaBlend: false,
+                    compiler: comp
+                )
+            }
+        ),
               let uBuf = ctx.device.makeBuffer(length: Self.uniformStride * ctx.slotCount, options: .storageModeShared),
               let argTable = ctx.makeArgumentTable(maxBufferCount: 1, maxTextureCount: 1) else {
             return nil

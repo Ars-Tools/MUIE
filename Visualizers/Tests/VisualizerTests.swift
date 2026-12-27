@@ -11,7 +11,8 @@ import Style
 import SwiftUI
 import Testing
 import UniformTypeIdentifiers
-import Visualizers
+import Viewport
+@testable import Visualizers
 
 @Suite("MUIE Metal Signal Visualizers Tests")
 struct VisualizerTests {
@@ -280,5 +281,42 @@ struct VisualizerTests {
         #expect(try red(at: 0, needleAt: 0))
         #expect(try red(at: -10, needleAt: -10))
         #expect(try !red(at: -10, needleAt: 0))
+    }
+
+    @Test("MetalVisualizerRenderer caches package MTLLibrary and releases transient MTL4Compiler immediately")
+    func visualizerRendererCachesPackageLibraryAndReleasesTransientCompiler() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+
+        weak var weakCompiler: AnyObject?
+        let renderer: MetalVisualizerRenderer? = autoreleasepool {
+            MetalVisualizerRenderer(
+                mode: .waveform,
+                device: device,
+                compilerObserver: { weakCompiler = $0 }
+            )
+        }
+        let viz = try #require(renderer)
+        #expect(weakCompiler == nil, "Transient MTL4Compiler must be released immediately on autoreleasepool scope exit")
+
+        weak var secondCompiler: AnyObject?
+        var libA: (any MTLLibrary)?
+        var libB: (any MTLLibrary)?
+        let secondRenderer: MetalVisualizerRenderer? = autoreleasepool {
+            MetalVisualizerRenderer.withScopedCompiler(context: viz.metal4) { compiler in
+                secondCompiler = compiler
+                libA = MetalVisualizerRenderer.loadPackageLibrary(context: viz.metal4, compiler: compiler)
+                libB = MetalVisualizerRenderer.loadPackageLibrary(context: viz.metal4, compiler: compiler)
+                return MetalVisualizerRenderer(mode: .spectrum, device: device, compiler: compiler)
+            }
+        }
+        let viz2 = try #require(secondRenderer)
+        #expect(secondCompiler == nil, "Scoped transient MTL4Compiler must be released immediately on autoreleasepool scope exit")
+        let resolvedA = try #require(libA)
+        let resolvedB = try #require(libB)
+        #expect((resolvedA as AnyObject) === (resolvedB as AnyObject))
+
+        let img1 = try #require(viz.renderOffscreenCGImage(width: 64, height: 64))
+        let img2 = try #require(viz2.renderOffscreenCGImage(width: 64, height: 64))
+        #expect(img1.width == 64 && img2.width == 64)
     }
 }
