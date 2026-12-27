@@ -28,7 +28,7 @@ public enum VUMeterScale {
                                                        peakHoldSeconds: 0, peakFallPerSecond: 0)
 }
 
-/// Dial geometry shared with `TachometerShared.metal` (`VU_PIVOT_Y`, `VU_SCALE_R`).
+/// Dial geometry shared with `Tachometer.metal` (`VU_PIVOT_Y`, `VU_SCALE_R`).
 /// Units: origin at the window centre, y up, 1 = half the window height.
 public enum VUMeterGeometry {
     public static let pivotY = -1.62
@@ -48,7 +48,7 @@ public enum VUMeterGeometry {
 }
 
 public extension TachometerStyle {
-    /// Built-in theme-adaptive VU face (`VUMeter.metal`).
+    /// Built-in theme-adaptive VU face (`fs_vu_meter` in `Tachometer.metal`).
     static let vuStandard = TachometerStyle(id: "vu.standard", fragmentFunction: "fs_vu_meter",
                                             sweepDegrees: VUMeterGeometry.sweepDegrees)
 }

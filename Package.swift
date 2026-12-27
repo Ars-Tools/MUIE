@@ -51,9 +51,6 @@ let package = Package(
                 .product(name: "MUGE.Viewport", package: "muge"),
             ],
             path: .some("Visualizers/Sources"),
-            resources: [
-                .copy("TachometerShared.h"),
-            ],
             swiftSettings: sharedSwiftSettings,
             linkerSettings: [
                 .linkedFramework("Accelerate"),

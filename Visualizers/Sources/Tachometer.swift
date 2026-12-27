@@ -89,13 +89,13 @@ public struct TachometerPalette: Sendable {
     }
 }
 
-/// Host-pluggable tachometer look. A host supplies either a precompiled `shaderBundle` containing
-/// `fragmentFunction` in its `default.metallib` or inline Metal `shaderSource` compiled against
-/// `TachometerRenderer.sharedHeaderSource` (`TachometerShared.h`). Falls back to the built-in face on failure.
+/// Host-pluggable tachometer look. A host supplies a precompiled `shaderBundle` whose
+/// `default.metallib` exports a `[[stitchable]] float4 fn(float4, float4, float4, float4)`
+/// named `fragmentFunction`, stitched via Metal 4 `MTL4StitchedFunctionDescriptor`.
+/// Falls back to the built-in face if `shaderBundle` is `nil` or stitching fails.
 public struct TachometerStyle: Sendable {
     public var id: String
     public var shaderBundle: Bundle?
-    public var shaderSource: String?
     public var fragmentFunction: String
     public var palette: TachometerPalette?
     public var sweepDegrees: Double
@@ -103,13 +103,12 @@ public struct TachometerStyle: Sendable {
     public var labelColor: Color?
     public var labelFontDesign: Font.Design?
 
-    public init(id: String, shaderBundle: Bundle? = nil, shaderSource: String? = nil,
+    public init(id: String, shaderBundle: Bundle? = nil,
                 fragmentFunction: String = "fs_tachometer",
                 palette: TachometerPalette? = nil, sweepDegrees: Double = 240, showsLabels: Bool = true,
                 labelColor: Color? = nil, labelFontDesign: Font.Design? = nil) {
         self.id = id
         self.shaderBundle = shaderBundle
-        self.shaderSource = shaderSource
         self.fragmentFunction = fragmentFunction
         self.palette = palette
         self.sweepDegrees = max(30, min(340, sweepDegrees))
@@ -119,12 +118,11 @@ public struct TachometerStyle: Sendable {
     }
 
     public init(id: String, sweepDegrees: Double, shaderBundle: Bundle?,
-                shaderSource: String? = nil, fragmentFunction: String = "fs_tachometer",
+                fragmentFunction: String = "fs_tachometer",
                 palette: TachometerPalette? = nil, showsLabels: Bool = true,
                 labelColor: Color? = nil, labelFontDesign: Font.Design? = nil) {
-        self.init(id: id, shaderBundle: shaderBundle, shaderSource: shaderSource,
-                  fragmentFunction: fragmentFunction, palette: palette,
-                  sweepDegrees: sweepDegrees, showsLabels: showsLabels,
+        self.init(id: id, shaderBundle: shaderBundle, fragmentFunction: fragmentFunction,
+                  palette: palette, sweepDegrees: sweepDegrees, showsLabels: showsLabels,
                   labelColor: labelColor, labelFontDesign: labelFontDesign)
     }
 
@@ -201,28 +199,6 @@ public final class TachometerRenderer: @unchecked Sendable {
 
     static var moduleBundle: Bundle { .module }
 
-    /// Declarations every tachometer fragment compiles against (`TachometerShared.h`).
-    public static var sharedHeaderSource: String? {
-        guard let url = Bundle.module.url(forResource: "TachometerShared", withExtension: "h") else {
-            return nil
-        }
-        return try? String(contentsOf: url, encoding: .utf8)
-    }
-
-    private static func stripSharedInclude(_ source: String) -> String {
-        source
-            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            .filter { line in
-                let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-                if trimmed.hasPrefix("#pragma once") { return false }
-                if trimmed.hasPrefix("#include") && trimmed.contains("TachometerShared.h") {
-                    return false
-                }
-                return true
-            }
-            .joined(separator: "\n")
-    }
-
     static func loadBundleLibrary(
         context: Metal4Context,
         bundle: Bundle = .module
@@ -244,37 +220,50 @@ public final class TachometerRenderer: @unchecked Sendable {
         }
     }
 
-    private static func makeQuadPipeline(
-        context: Metal4Context,
-        vertexLibrary: any MTLLibrary,
-        fragmentLibrary: any MTLLibrary,
-        fragment: String,
+    private static func makeStitchedPipeline(
+        muieLibrary: any MTLLibrary,
+        hostLibrary: any MTLLibrary,
+        hostFunction: String,
+        isVUMeter: Bool,
         compiler: any MTL4Compiler
     ) -> (any MTLRenderPipelineState)? {
-        guard fragmentLibrary.makeFunction(name: fragment) != nil else { return nil }
-        let vLib = (fragmentLibrary.makeFunction(name: "vs_tachometer_quad") != nil) ? fragmentLibrary : vertexLibrary
-        guard vLib.makeFunction(name: "vs_tachometer_quad") != nil else { return nil }
+        guard hostLibrary.makeFunction(name: hostFunction) != nil else { return nil }
+        let stitchedEntry = isVUMeter ? "fs_vu_meter_stitched" : "fs_tachometer_stitched"
+        let hookName = isVUMeter ? "muie_stitched_vu_face" : "muie_stitched_tachometer_face"
 
-        if (vLib as AnyObject) === (fragmentLibrary as AnyObject) {
-            return context.makeRenderPipeline(
-                library: fragmentLibrary,
-                vertex: "vs_tachometer_quad",
-                fragment: fragment,
-                compiler: compiler
-            )
-        }
+        let args = (0..<4).map { MTLFunctionStitchingInputNode(argumentIndex: $0) }
+        let callNode = MTLFunctionStitchingFunctionNode(
+            name: hostFunction,
+            arguments: args,
+            controlDependencies: []
+        )
+        let graph = MTLFunctionStitchingGraph(
+            functionName: hookName,
+            nodes: [callNode],
+            outputNode: callNode,
+            attributes: [MTLFunctionStitchingAttributeAlwaysInline()]
+        )
+
+        let hostFnDesc = MTL4LibraryFunctionDescriptor()
+        hostFnDesc.library = hostLibrary
+        hostFnDesc.name = hostFunction
+
+        let stitchedDesc = MTL4StitchedFunctionDescriptor()
+        stitchedDesc.functionGraph = graph
+        stitchedDesc.functionDescriptors = [hostFnDesc]
 
         let vf = MTL4LibraryFunctionDescriptor()
-        vf.library = vLib
+        vf.library = muieLibrary
         vf.name = "vs_tachometer_quad"
 
         let ff = MTL4LibraryFunctionDescriptor()
-        ff.library = fragmentLibrary
-        ff.name = fragment
+        ff.library = muieLibrary
+        ff.name = stitchedEntry
 
         let desc = MTL4RenderPipelineDescriptor()
         desc.vertexFunctionDescriptor = vf
         desc.fragmentFunctionDescriptor = ff
+        desc.fragmentStaticLinkingDescriptor.privateFunctionDescriptors = [stitchedDesc]
         desc.rasterSampleCount = 1
 
         guard let att = desc.colorAttachments[0] else { return nil }
@@ -283,8 +272,7 @@ public final class TachometerRenderer: @unchecked Sendable {
         return try? compiler.makeRenderPipelineState(descriptor: desc)
     }
 
-    /// - Parameter builtIn: resource name and fragment of the built-in face used when the style's
-    ///   shader is missing or fails to compile (`Tachometer` / `fs_tachometer`, or `VUMeter` / `fs_vu_meter`).
+    /// - Parameter builtIn: built-in face identifier (`Tachometer` / `fs_tachometer`, or `VUMeter` / `fs_vu_meter`).
     public convenience init?(
         style: TachometerStyle = .standard,
         device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(),
@@ -305,6 +293,7 @@ public final class TachometerRenderer: @unchecked Sendable {
         sweepDegrees = style.sweepDegrees
         let zero = SIMD4<Float>(0, 0, 0, 1)
         palette = (zero, zero, zero, zero, zero, zero, zero)
+        let isVUMeter = (builtIn.fragment == "fs_vu_meter")
 
         let resolved: (pso: any MTLRenderPipelineState, isCustom: Bool)? = autoreleasepool {
             guard let compiler = ctx.makeCompiler() else { return nil }
@@ -314,36 +303,20 @@ public final class TachometerRenderer: @unchecked Sendable {
             }
 
             if let sb = style.shaderBundle,
-               let customLib = Self.loadBundleLibrary(context: ctx, bundle: sb),
-               let customPSO = Self.makeQuadPipeline(
-                   context: ctx,
-                   vertexLibrary: muieLib,
-                   fragmentLibrary: customLib,
-                   fragment: style.fragmentFunction,
+               let hostLib = Self.loadBundleLibrary(context: ctx, bundle: sb),
+               let stitchedPSO = Self.makeStitchedPipeline(
+                   muieLibrary: muieLib,
+                   hostLibrary: hostLib,
+                   hostFunction: style.fragmentFunction,
+                   isVUMeter: isVUMeter,
                    compiler: compiler
                ) {
-                return (customPSO, true)
+                return (stitchedPSO, true)
             }
 
-            if let rawSource = style.shaderSource,
-               let rawHeader = Self.sharedHeaderSource {
-                let source = Self.stripSharedInclude(rawHeader) + "\n" + Self.stripSharedInclude(rawSource)
-                if let customLib = ctx.makeLibrary(source: source, name: "MUIE.Tachometer.\(style.id)", compiler: compiler),
-                   let customPSO = Self.makeQuadPipeline(
-                       context: ctx,
-                       vertexLibrary: muieLib,
-                       fragmentLibrary: customLib,
-                       fragment: style.fragmentFunction,
-                       compiler: compiler
-                   ) {
-                    return (customPSO, true)
-                }
-            }
-
-            if let builtInPSO = Self.makeQuadPipeline(
-                context: ctx,
-                vertexLibrary: muieLib,
-                fragmentLibrary: muieLib,
+            if let builtInPSO = ctx.makeRenderPipeline(
+                library: muieLib,
+                vertex: "vs_tachometer_quad",
                 fragment: builtIn.fragment,
                 compiler: compiler
             ) {

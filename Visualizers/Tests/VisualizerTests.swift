@@ -213,7 +213,11 @@ struct VisualizerTests {
     @Test("Offscreen tachometer places the needle at the mapped angle and falls back from a broken style")
     func tachometerOffscreenNeedle() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
-        let broken = TachometerStyle(id: "broken", shaderSource: "this is not metal", fragmentFunction: "fs_none")
+        let broken = TachometerStyle(
+            id: "broken",
+            shaderBundle: TachometerRenderer.moduleBundle,
+            fragmentFunction: "fs_none"
+        )
         let renderer = try #require(TachometerRenderer(style: broken, device: device))
         #expect(!renderer.usesCustomShader)
         renderer.range = 0...24
@@ -259,8 +263,12 @@ struct VisualizerTests {
     @Test("Offscreen VU meter draws the needle from the hidden pivot and falls back from a broken style")
     func vuMeterOffscreenNeedle() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
-        let broken = TachometerStyle(id: "vu.broken", shaderSource: "not metal", fragmentFunction: "fs_none",
-                                     sweepDegrees: VUMeterGeometry.sweepDegrees)
+        let broken = TachometerStyle(
+            id: "vu.broken",
+            shaderBundle: TachometerRenderer.moduleBundle,
+            fragmentFunction: "fs_none",
+            sweepDegrees: VUMeterGeometry.sweepDegrees
+        )
         let renderer = try #require(TachometerRenderer.vuMeter(style: broken, device: device))
         #expect(!renderer.usesCustomShader)
         renderer.apply(palette: TachometerPalette(
@@ -320,49 +328,53 @@ struct VisualizerTests {
         #expect(img1.width == 64 && img2.width == 64)
     }
 
-    @Test("TachometerRenderer supports shaderBundle, custom fragment across libraries, and transient compiler release")
+    @Test("TachometerRenderer stitches [[stitchable]] face via Metal 4 and releases transient compiler")
     func tachometerShaderBundleAndCrossLibraryPipeline() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
-        #expect(TachometerRenderer.sharedHeaderSource?.contains("struct TachometerUniforms") == true)
 
-        // 1. Custom shaderBundle style resolving fragment function from bundle library and releasing transient compiler
-        weak var bundleCompiler: AnyObject?
-        let bundleStyle = TachometerStyle(
-            id: "custom.bundle",
+        // 1. Stitched [[stitchable]] tachometer face via Metal 4 MTL4StitchedFunctionDescriptor
+        weak var tachCompiler: AnyObject?
+        let stitchedTachStyle = TachometerStyle(
+            id: "stitched.tach.green",
             sweepDegrees: 240,
             shaderBundle: TachometerRenderer.moduleBundle,
-            fragmentFunction: "fs_vu_meter"
+            fragmentFunction: "fs_muie_test_green_face"
         )
-        let bundleRenderer: TachometerRenderer? = autoreleasepool {
-            TachometerRenderer(style: bundleStyle, device: device, compilerObserver: { bundleCompiler = $0 })
+        let tachRenderer: TachometerRenderer? = autoreleasepool {
+            TachometerRenderer(style: stitchedTachStyle, device: device, compilerObserver: { tachCompiler = $0 })
         }
-        let resolvedBundleRenderer = try #require(bundleRenderer)
-        #expect(resolvedBundleRenderer.usesCustomShader)
-        #expect(bundleCompiler == nil, "Transient MTL4Compiler must be released immediately after TachometerRenderer init")
+        let greenTach = try #require(tachRenderer)
+        #expect(greenTach.usesCustomShader)
+        #expect(tachCompiler == nil, "Transient MTL4Compiler must be released immediately after TachometerRenderer init")
 
-        // 2. Custom inline shaderSource including "TachometerShared.h" linked with vs_tachometer_quad from MUIE library
-        let customSource = """
-        #include "TachometerShared.h"
-        fragment float4 fs_solid_green_test(TachometerQuadOut in [[stage_in]],
-                                            constant TachometerUniforms &u [[buffer(0)]]) {
-            return float4(0.0f, 1.0f, 0.0f, 1.0f);
-        }
-        """
-        weak var customCompiler: AnyObject?
-        let customStyle = TachometerStyle(
-            id: "custom.green",
-            shaderSource: customSource,
-            fragmentFunction: "fs_solid_green_test"
+        let tachImg = try #require(greenTach.renderOffscreenCGImage(width: 32, height: 32, value: 0.5))
+        let tachData = try #require(tachImg.dataProvider?.data)
+        let tachBytes = try #require(CFDataGetBytePtr(tachData))
+        #expect(tachBytes[0] == 0 && tachBytes[1] == 255 && tachBytes[2] == 0)
+
+        // 2. Stitched [[stitchable]] VU meter face via fs_vu_meter_stitched + muie_stitched_vu_face
+        weak var vuCompiler: AnyObject?
+        let stitchedVUStyle = TachometerStyle(
+            id: "stitched.vu.green",
+            shaderBundle: TachometerRenderer.moduleBundle,
+            fragmentFunction: "fs_muie_test_green_face",
+            sweepDegrees: VUMeterGeometry.sweepDegrees
         )
-        let customRenderer: TachometerRenderer? = autoreleasepool {
-            TachometerRenderer(style: customStyle, device: device, compilerObserver: { customCompiler = $0 })
+        let vuRenderer: TachometerRenderer? = autoreleasepool {
+            TachometerRenderer(
+                style: stitchedVUStyle,
+                device: device,
+                builtIn: ("VUMeter", "fs_vu_meter"),
+                compilerObserver: { vuCompiler = $0 }
+            )
         }
-        let greenRenderer = try #require(customRenderer)
-        #expect(greenRenderer.usesCustomShader)
-        #expect(customCompiler == nil)
-        let img = try #require(greenRenderer.renderOffscreenCGImage(width: 32, height: 32, value: 0.5))
-        let data = try #require(img.dataProvider?.data)
-        let bytes = try #require(CFDataGetBytePtr(data))
-        #expect(bytes[1] == 255 && bytes[2] == 0)
+        let greenVU = try #require(vuRenderer)
+        #expect(greenVU.usesCustomShader)
+        #expect(vuCompiler == nil, "Transient MTL4Compiler must be released immediately after VU TachometerRenderer init")
+
+        let vuImg = try #require(greenVU.renderOffscreenCGImage(width: 32, height: 32, value: 0.5))
+        let vuData = try #require(vuImg.dataProvider?.data)
+        let vuBytes = try #require(CFDataGetBytePtr(vuData))
+        #expect(vuBytes[0] == 0 && vuBytes[1] == 255 && vuBytes[2] == 0)
     }
 }
