@@ -153,21 +153,36 @@ public struct PerformanceDeck<LeadingControls: View, CenterReadout: View>: View 
                 )
 
                 centerReadout()
+                    .layoutPriority(-1)
 
                 Spacer(minLength: 4)
 
                 if !pedals.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(pedals) { p in
-                            Pedal(
-                                name: p.name,
-                                value: p.value,
-                                isToggleOnly: p.isToggleOnly,
-                                showValueAlways: p.showValueAlways
-                            )
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            ForEach(pedals) { p in
+                                Pedal(
+                                    name: p.name,
+                                    value: p.value,
+                                    isToggleOnly: p.isToggleOnly,
+                                    showValueAlways: p.showValueAlways
+                                )
+                            }
+                        }
+                        HStack(spacing: 4) {
+                            ForEach(pedals) { p in
+                                Pedal(
+                                    name: p.name,
+                                    value: p.value,
+                                    isToggleOnly: p.isToggleOnly,
+                                    showValueAlways: p.showValueAlways,
+                                    compact: true
+                                )
+                            }
                         }
                     }
                     .lineLimit(1)
+                    .layoutPriority(1)
                 }
             }
             .frame(height: 24)

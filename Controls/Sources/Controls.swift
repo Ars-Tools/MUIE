@@ -653,6 +653,7 @@ public struct Pedal: View {
     @Binding public var value: Double
     public var isToggleOnly: Bool
     public var showValueAlways: Bool
+    public var compact: Bool
 
     @Environment(\.instrumentTheme) private var theme
     @State private var dragStart: Double?
@@ -661,20 +662,25 @@ public struct Pedal: View {
         name: String,
         value: Binding<Double>,
         isToggleOnly: Bool = false,
-        showValueAlways: Bool = false
+        showValueAlways: Bool = false,
+        compact: Bool = false
     ) {
         self.name = name
         self._value = value
         self.isToggleOnly = isToggleOnly
         self.showValueAlways = showValueAlways
+        self.compact = compact
     }
 
     public var body: some View {
         let s = theme.surface
-        HStack(spacing: 5) {
+        let pillWidth: CGFloat = compact
+            ? (showValueAlways ? 33 : 26)
+            : (showValueAlways ? 38 : 32)
+        HStack(spacing: compact ? 4 : 5) {
             Text(name.uppercased())
-                .font(.system(size: 8.5, weight: .bold, design: s.headerFontDesign))
-                .tracking(0.6)
+                .font(.system(size: compact ? 8.0 : 8.5, weight: .bold, design: s.headerFontDesign))
+                .tracking(compact ? 0.35 : 0.6)
                 .foregroundStyle(value > 0.05 ? s.highlightBright : s.primaryText.opacity(0.58))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -690,13 +696,13 @@ public struct Pedal: View {
                             endPoint: .bottom
                         )
                     )
-                    .frame(width: showValueAlways ? 38 : 32, height: 15)
+                    .frame(width: pillWidth, height: 15)
                     .scaleEffect(y: 1.0 - 0.14 * value)
                     .shadow(color: value > 0.05 ? s.primaryAccent.opacity(0.55) : .black.opacity(0.5), radius: 3, y: 1)
 
                 if !isToggleOnly && (showValueAlways || (value > 0.02 && value < 0.98)) {
                     Text(String(format: "%.0f%%", value * 100))
-                        .font(.system(size: 7.5, weight: .bold, design: s.readoutFontDesign))
+                        .font(.system(size: compact ? 7.0 : 7.5, weight: .bold, design: s.readoutFontDesign))
                         .foregroundStyle(value > 0.05 ? .black : s.primaryText.opacity(0.85))
                 }
             }
@@ -716,7 +722,7 @@ public struct Pedal: View {
                     .onEnded { _ in dragStart = nil }
             )
         }
-        .padding(.horizontal, 7)
+        .padding(.horizontal, compact ? 5.5 : 7)
         .padding(.vertical, 3)
         .background(s.recessedWell, in: Capsule())
         .overlay(Capsule().strokeBorder(s.borderHairline, lineWidth: 0.7))
