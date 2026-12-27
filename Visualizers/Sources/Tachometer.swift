@@ -10,6 +10,7 @@ import Metal
 import QuartzCore
 import Style
 import SwiftUI
+import Synchronization
 import Viewport
 import simd
 
@@ -88,11 +89,12 @@ public struct TachometerPalette: Sendable {
     }
 }
 
-/// Host-pluggable tachometer look. A host supplies Metal source that is compiled after
-/// `TachometerRenderer.sharedHeaderSource` (uniforms, `vs_tachometer_quad`, `tach_*` helpers)
-/// and names its fragment function. The built-in face is used if compilation fails.
+/// Host-pluggable tachometer look. A host supplies either a precompiled `shaderBundle` containing
+/// `fragmentFunction` in its `default.metallib` or inline Metal `shaderSource` compiled against
+/// `TachometerRenderer.sharedHeaderSource` (`TachometerShared.h`). Falls back to the built-in face on failure.
 public struct TachometerStyle: Sendable {
     public var id: String
+    public var shaderBundle: Bundle?
     public var shaderSource: String?
     public var fragmentFunction: String
     public var palette: TachometerPalette?
@@ -101,10 +103,12 @@ public struct TachometerStyle: Sendable {
     public var labelColor: Color?
     public var labelFontDesign: Font.Design?
 
-    public init(id: String, shaderSource: String? = nil, fragmentFunction: String = "fs_tachometer",
+    public init(id: String, shaderBundle: Bundle? = nil, shaderSource: String? = nil,
+                fragmentFunction: String = "fs_tachometer",
                 palette: TachometerPalette? = nil, sweepDegrees: Double = 240, showsLabels: Bool = true,
                 labelColor: Color? = nil, labelFontDesign: Font.Design? = nil) {
         self.id = id
+        self.shaderBundle = shaderBundle
         self.shaderSource = shaderSource
         self.fragmentFunction = fragmentFunction
         self.palette = palette
@@ -112,6 +116,16 @@ public struct TachometerStyle: Sendable {
         self.showsLabels = showsLabels
         self.labelColor = labelColor
         self.labelFontDesign = labelFontDesign
+    }
+
+    public init(id: String, sweepDegrees: Double, shaderBundle: Bundle?,
+                shaderSource: String? = nil, fragmentFunction: String = "fs_tachometer",
+                palette: TachometerPalette? = nil, showsLabels: Bool = true,
+                labelColor: Color? = nil, labelFontDesign: Font.Design? = nil) {
+        self.init(id: id, shaderBundle: shaderBundle, shaderSource: shaderSource,
+                  fragmentFunction: fragmentFunction, palette: palette,
+                  sweepDegrees: sweepDegrees, showsLabels: showsLabels,
+                  labelColor: labelColor, labelFontDesign: labelFontDesign)
     }
 
     public static let standard = TachometerStyle(id: "standard")
@@ -178,39 +192,251 @@ public final class TachometerRenderer: @unchecked Sendable {
     private var origin: CMTime?
     private var lastPresentation: CMTime?
 
-    static func resource(_ name: String) -> String? {
-        guard let url = Bundle.module.url(forResource: name, withExtension: "metal") else { return nil }
+    private struct BundleLibraryKey: Hashable {
+        let bundleID: String
+        let deviceID: UInt64
+    }
+
+    private static let bundleLibraries = Mutex<[BundleLibraryKey: any MTLLibrary]>([:])
+
+    static var moduleBundle: Bundle { .module }
+
+    static func resource(_ name: String, ext: String = "metal", bundle: Bundle = .module) -> String? {
+        guard let url = bundle.url(forResource: name, withExtension: ext) else { return nil }
         return try? String(contentsOf: url, encoding: .utf8)
     }
 
-    /// Declarations every tachometer fragment compiles against.
-    public static var sharedHeaderSource: String? { resource("TachometerShared") }
+    /// Declarations every tachometer fragment compiles against (`TachometerShared.h`).
+    public static var sharedHeaderSource: String? { resource("TachometerShared", ext: "h") }
+
+    private static func stripSharedInclude(_ source: String) -> String {
+        source
+            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .filter { line in
+                let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+                if trimmed.hasPrefix("#pragma once") { return false }
+                if trimmed.hasPrefix("#include") && trimmed.contains("TachometerShared.h") {
+                    return false
+                }
+                return true
+            }
+            .joined(separator: "\n")
+    }
+
+    static func loadMUIELibrary(
+        context: Metal4Context,
+        bundle: Bundle = .module,
+        compiler: any MTL4Compiler
+    ) -> (any MTLLibrary)? {
+        let key = BundleLibraryKey(
+            bundleID: bundle.bundleIdentifier ?? bundle.bundlePath,
+            deviceID: context.device.registryID
+        )
+        if let cached = bundleLibraries.withLock({ $0[key] }) {
+            return cached
+        }
+        let resolved: (any MTLLibrary)? = {
+            if let prebuilt = try? context.device.makeDefaultLibrary(bundle: bundle) {
+                return prebuilt
+            }
+            guard let rawHeader = resource("TachometerShared", ext: "h", bundle: bundle),
+                  let rawTach = resource("Tachometer", ext: "metal", bundle: bundle) else {
+                return nil
+            }
+            let vuPart = resource("VUMeter", ext: "metal", bundle: bundle).map(stripSharedInclude) ?? ""
+            let combined = stripSharedInclude(rawHeader) + "\n" + stripSharedInclude(rawTach) + "\n" + vuPart
+            return context.makeLibrary(source: combined, name: "MUIE.Tachometer", compiler: compiler)
+        }()
+        guard let library = resolved else { return nil }
+        return bundleLibraries.withLock { table in
+            if let existing = table[key] { return existing }
+            table[key] = library
+            return library
+        }
+    }
+
+    static func loadCustomBundleLibrary(
+        context: Metal4Context,
+        bundle: Bundle,
+        fragmentFunction: String,
+        compiler: any MTL4Compiler
+    ) -> (any MTLLibrary)? {
+        let key = BundleLibraryKey(
+            bundleID: bundle.bundleIdentifier ?? bundle.bundlePath,
+            deviceID: context.device.registryID
+        )
+        if let cached = bundleLibraries.withLock({ $0[key] }) {
+            return cached.makeFunction(name: fragmentFunction) != nil ? cached : nil
+        }
+        if let prebuilt = try? context.device.makeDefaultLibrary(bundle: bundle) {
+            let stored = bundleLibraries.withLock { table -> any MTLLibrary in
+                if let existing = table[key] { return existing }
+                table[key] = prebuilt
+                return prebuilt
+            }
+            return stored.makeFunction(name: fragmentFunction) != nil ? stored : nil
+        }
+        guard let rawHeader = sharedHeaderSource,
+              let urls = bundle.urls(forResourcesWithExtension: "metal", subdirectory: nil),
+              !urls.isEmpty else {
+            return nil
+        }
+        let header = stripSharedInclude(rawHeader)
+        for url in urls {
+            guard let rawSource = try? String(contentsOf: url, encoding: .utf8),
+                  rawSource.contains(fragmentFunction) else {
+                continue
+            }
+            let combined = header + "\n" + stripSharedInclude(rawSource)
+            if let compiled = context.makeLibrary(
+                source: combined,
+                name: url.deletingPathExtension().lastPathComponent,
+                compiler: compiler
+            ), compiled.makeFunction(name: fragmentFunction) != nil {
+                return compiled
+            }
+        }
+        return nil
+    }
+
+    private static func makeQuadPipeline(
+        context: Metal4Context,
+        vertexLibrary: any MTLLibrary,
+        fragmentLibrary: any MTLLibrary,
+        fragment: String,
+        compiler: any MTL4Compiler
+    ) -> (any MTLRenderPipelineState)? {
+        guard fragmentLibrary.makeFunction(name: fragment) != nil else { return nil }
+        let vLib = (fragmentLibrary.makeFunction(name: "vs_tachometer_quad") != nil) ? fragmentLibrary : vertexLibrary
+        guard vLib.makeFunction(name: "vs_tachometer_quad") != nil else { return nil }
+
+        if (vLib as AnyObject) === (fragmentLibrary as AnyObject) {
+            return context.makeRenderPipeline(
+                library: fragmentLibrary,
+                vertex: "vs_tachometer_quad",
+                fragment: fragment,
+                compiler: compiler
+            )
+        }
+
+        let vf = MTL4LibraryFunctionDescriptor()
+        vf.library = vLib
+        vf.name = "vs_tachometer_quad"
+
+        let ff = MTL4LibraryFunctionDescriptor()
+        ff.library = fragmentLibrary
+        ff.name = fragment
+
+        let desc = MTL4RenderPipelineDescriptor()
+        desc.vertexFunctionDescriptor = vf
+        desc.fragmentFunctionDescriptor = ff
+        desc.rasterSampleCount = 1
+
+        guard let att = desc.colorAttachments[0] else { return nil }
+        att.pixelFormat = .bgra8Unorm
+        att.blendingState = .disabled
+        return try? compiler.makeRenderPipelineState(descriptor: desc)
+    }
 
     /// - Parameter builtIn: resource name and fragment of the built-in face used when the style's
     ///   shader is missing or fails to compile (`Tachometer` / `fs_tachometer`, or `VUMeter` / `fs_vu_meter`).
-    public init?(style: TachometerStyle = .standard, device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(),
-                 builtIn: (resource: String, fragment: String) = ("Tachometer", "fs_tachometer")) {
-        guard let ctx = Metal4Context(device: device, slotCount: 3, label: "MUIE.Tachometer"),
-              let header = Self.sharedHeaderSource,
-              let compiler = ctx.makeCompiler() else { return nil }
+    public convenience init?(
+        style: TachometerStyle = .standard,
+        device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(),
+        builtIn: (resource: String, fragment: String) = ("Tachometer", "fs_tachometer")
+    ) {
+        self.init(style: style, device: device, builtIn: builtIn, compilerObserver: nil)
+    }
+
+    init?(
+        style: TachometerStyle = .standard,
+        device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(),
+        builtIn: (resource: String, fragment: String) = ("Tachometer", "fs_tachometer"),
+        compilerObserver: ((any MTL4Compiler) -> Void)?
+    ) {
+        guard let ctx = Metal4Context(device: device, slotCount: 3, label: "MUIE.Tachometer") else { return nil }
         metal4 = ctx
         styleID = style.id
         sweepDegrees = style.sweepDegrees
         let zero = SIMD4<Float>(0, 0, 0, 1)
         palette = (zero, zero, zero, zero, zero, zero, zero)
 
-        func build(source: String, fragment: String) -> (any MTLRenderPipelineState)? {
-            guard let library = ctx.makeLibrary(source: header + "\n" + source, name: "MUIE.Tachometer",
-                                                compiler: compiler) else { return nil }
-            return ctx.makeRenderPipeline(library: library, vertex: "vs_tachometer_quad", fragment: fragment,
-                                          compiler: compiler)
+        let resolved: (pso: any MTLRenderPipelineState, isCustom: Bool)? = autoreleasepool {
+            guard let compiler = ctx.makeCompiler() else { return nil }
+            compilerObserver?(compiler)
+            guard let muieLib = Self.loadMUIELibrary(context: ctx, bundle: .module, compiler: compiler) else {
+                return nil
+            }
+
+            if let sb = style.shaderBundle,
+               let customLib = Self.loadCustomBundleLibrary(
+                   context: ctx,
+                   bundle: sb,
+                   fragmentFunction: style.fragmentFunction,
+                   compiler: compiler
+               ),
+               let customPSO = Self.makeQuadPipeline(
+                   context: ctx,
+                   vertexLibrary: muieLib,
+                   fragmentLibrary: customLib,
+                   fragment: style.fragmentFunction,
+                   compiler: compiler
+               ) {
+                return (customPSO, true)
+            }
+
+            if let rawSource = style.shaderSource,
+               let rawHeader = Self.sharedHeaderSource {
+                let source = Self.stripSharedInclude(rawHeader) + "\n" + Self.stripSharedInclude(rawSource)
+                if let customLib = ctx.makeLibrary(source: source, name: "MUIE.Tachometer.\(style.id)", compiler: compiler),
+                   let customPSO = Self.makeQuadPipeline(
+                       context: ctx,
+                       vertexLibrary: muieLib,
+                       fragmentLibrary: customLib,
+                       fragment: style.fragmentFunction,
+                       compiler: compiler
+                   ) {
+                    return (customPSO, true)
+                }
+            }
+
+            if let builtInPSO = Self.makeQuadPipeline(
+                context: ctx,
+                vertexLibrary: muieLib,
+                fragmentLibrary: muieLib,
+                fragment: builtIn.fragment,
+                compiler: compiler
+            ) {
+                return (builtInPSO, false)
+            }
+
+            if let rawHeader = Self.sharedHeaderSource,
+               let rawBuiltIn = Self.resource(builtIn.resource) {
+                let source = Self.stripSharedInclude(rawHeader) + "\n" + Self.stripSharedInclude(rawBuiltIn)
+                if let fallbackLib = ctx.makeLibrary(
+                    source: source,
+                    name: "MUIE.Tachometer.\(builtIn.resource)",
+                    compiler: compiler
+                ),
+                   let builtInPSO = Self.makeQuadPipeline(
+                       context: ctx,
+                       vertexLibrary: muieLib,
+                       fragmentLibrary: fallbackLib,
+                       fragment: builtIn.fragment,
+                       compiler: compiler
+                   ) {
+                    return (builtInPSO, false)
+                }
+            }
+
+            return nil
         }
-        let custom = style.shaderSource.flatMap { build(source: $0, fragment: style.fragmentFunction) }
-        guard let pso = custom ?? Self.resource(builtIn.resource).flatMap({ build(source: $0, fragment: builtIn.fragment) }),
+
+        guard let built = resolved,
               let uBuf = ctx.device.makeBuffer(length: Self.uniformStride * ctx.slotCount, options: .storageModeShared),
               let table = ctx.makeArgumentTable(maxBufferCount: 1) else { return nil }
-        usesCustomShader = custom != nil
-        pipeline = pso
+        usesCustomShader = built.isCustom
+        pipeline = built.pso
         uniformBuffer = uBuf
         argumentTable = table
         ctx.addResidents([uBuf])

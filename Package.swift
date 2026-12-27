@@ -52,10 +52,10 @@ let package = Package(
             ],
             path: .some("Visualizers/Sources"),
             resources: [
-                .copy("Visualizers.metal"),
-                .copy("TachometerShared.metal"),
-                .copy("Tachometer.metal"),
-                .copy("VUMeter.metal"),
+                .process("Visualizers.metal"),
+                .process("Tachometer.metal"),
+                .process("VUMeter.metal"),
+                .copy("TachometerShared.h"),
             ],
             swiftSettings: sharedSwiftSettings,
             linkerSettings: [

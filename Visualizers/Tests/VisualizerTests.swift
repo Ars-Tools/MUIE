@@ -319,4 +319,50 @@ struct VisualizerTests {
         let img2 = try #require(viz2.renderOffscreenCGImage(width: 64, height: 64))
         #expect(img1.width == 64 && img2.width == 64)
     }
+
+    @Test("TachometerRenderer supports shaderBundle, custom fragment across libraries, and transient compiler release")
+    func tachometerShaderBundleAndCrossLibraryPipeline() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        #expect(TachometerRenderer.sharedHeaderSource?.contains("struct TachometerUniforms") == true)
+
+        // 1. Custom shaderBundle style resolving fragment function from bundle library and releasing transient compiler
+        weak var bundleCompiler: AnyObject?
+        let bundleStyle = TachometerStyle(
+            id: "custom.bundle",
+            sweepDegrees: 240,
+            shaderBundle: TachometerRenderer.moduleBundle,
+            fragmentFunction: "fs_vu_meter"
+        )
+        let bundleRenderer: TachometerRenderer? = autoreleasepool {
+            TachometerRenderer(style: bundleStyle, device: device, compilerObserver: { bundleCompiler = $0 })
+        }
+        let resolvedBundleRenderer = try #require(bundleRenderer)
+        #expect(resolvedBundleRenderer.usesCustomShader)
+        #expect(bundleCompiler == nil, "Transient MTL4Compiler must be released immediately after TachometerRenderer init")
+
+        // 2. Custom inline shaderSource including "TachometerShared.h" linked with vs_tachometer_quad from MUIE library
+        let customSource = """
+        #include "TachometerShared.h"
+        fragment float4 fs_solid_green_test(TachometerQuadOut in [[stage_in]],
+                                            constant TachometerUniforms &u [[buffer(0)]]) {
+            return float4(0.0f, 1.0f, 0.0f, 1.0f);
+        }
+        """
+        weak var customCompiler: AnyObject?
+        let customStyle = TachometerStyle(
+            id: "custom.green",
+            shaderSource: customSource,
+            fragmentFunction: "fs_solid_green_test"
+        )
+        let customRenderer: TachometerRenderer? = autoreleasepool {
+            TachometerRenderer(style: customStyle, device: device, compilerObserver: { customCompiler = $0 })
+        }
+        let greenRenderer = try #require(customRenderer)
+        #expect(greenRenderer.usesCustomShader)
+        #expect(customCompiler == nil)
+        let img = try #require(greenRenderer.renderOffscreenCGImage(width: 32, height: 32, value: 0.5))
+        let data = try #require(img.dataProvider?.data)
+        let bytes = try #require(CFDataGetBytePtr(data))
+        #expect(bytes[1] == 255 && bytes[2] == 0)
+    }
 }

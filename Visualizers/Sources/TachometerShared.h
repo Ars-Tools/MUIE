@@ -1,11 +1,12 @@
 //
-//  TachometerShared.metal
-//  MUIE.Visualizers — Shared header prepended to every tachometer fragment (built-in or host style).
+//  TachometerShared.h
+//  MUIE.Visualizers — Shared header included by every tachometer/VU fragment (built-in or host style).
 //
-//  Hosts supplying `TachometerStyle(shaderSource:fragmentFunction:)` compile against the
-//  declarations below. Do not redeclare `TachometerUniforms` or `vs_tachometer_quad`.
+//  Hosts supplying `TachometerStyle(shaderBundle:shaderSource:fragmentFunction:)` include or
+//  compile against the declarations below. Do not redeclare `TachometerUniforms` or `vs_tachometer_quad`.
 //
 
+#pragma once
 #include <metal_stdlib>
 using namespace metal;
 
@@ -34,14 +35,6 @@ struct TachometerQuadOut {
     float4 position [[position]];
     float2 uv; // (0,0) = bottom-left, (1,1) = top-right
 };
-
-vertex TachometerQuadOut vs_tachometer_quad(uint vid [[vertex_id]]) {
-    const float2 pos[3] = { float2(-1.0f, -1.0f), float2(3.0f, -1.0f), float2(-1.0f, 3.0f) };
-    TachometerQuadOut out;
-    out.position = float4(pos[vid], 0.0f, 1.0f);
-    out.uv = 0.5f * (pos[vid] + 1.0f);
-    return out;
-}
 
 // Dial space: origin at the pivot (viewport centre), y up, 1 = half the shorter side.
 inline float2 tach_dial_point(float2 uv, float2 viewport) {
@@ -103,8 +96,8 @@ inline float tach_arc(float2 p, float sweep, float u0, float u1, float r0, float
 // `VUMeterGeometry` in VUMeter.swift mirrors these constants for the SwiftUI scale labels.
 // ---------------------------------------------------------------------------------------------
 
-constant float VU_PIVOT_Y = -1.62f;   // needle pivot, below the visible window
-constant float VU_SCALE_R = 2.14f;    // radius of the printed scale baseline from the pivot
+static constant float VU_PIVOT_Y = -1.62f;   // needle pivot, below the visible window
+static constant float VU_SCALE_R = 2.14f;    // radius of the printed scale baseline from the pivot
 
 inline float2 vu_dial_point(float2 uv, float2 viewport) {
     return (uv - 0.5f) * viewport / max(1.0f, 0.5f * viewport.y);

@@ -1,8 +1,10 @@
 //
 //  VUMeter.metal
 //  MUIE.Visualizers — Built-in theme-adaptive VU meter face (`VUMeterView`).
-//  Compiled after `TachometerShared.metal`; all colours arrive through `TachometerUniforms`.
+//  All colours arrive through `TachometerUniforms`.
 //
+
+#include "TachometerShared.h"
 
 fragment float4 fs_vu_meter(TachometerQuadOut in [[stage_in]],
                             constant TachometerUniforms &u [[buffer(0)]]) {

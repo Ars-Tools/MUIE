@@ -1,8 +1,18 @@
 //
 //  Tachometer.metal
-//  MUIE.Visualizers — Built-in theme-adaptive tachometer face.
-//  Compiled after `TachometerShared.metal`; all colours arrive through `TachometerUniforms`.
+//  MUIE.Visualizers — Built-in theme-adaptive tachometer face and shared fullscreen quad vertex stage.
+//  All colours arrive through `TachometerUniforms`.
 //
+
+#include "TachometerShared.h"
+
+vertex TachometerQuadOut vs_tachometer_quad(uint vid [[vertex_id]]) {
+    const float2 pos[3] = { float2(-1.0f, -1.0f), float2(3.0f, -1.0f), float2(-1.0f, 3.0f) };
+    TachometerQuadOut out;
+    out.position = float4(pos[vid], 0.0f, 1.0f);
+    out.uv = 0.5f * (pos[vid] + 1.0f);
+    return out;
+}
 
 fragment float4 fs_tachometer(TachometerQuadOut in [[stage_in]],
                               constant TachometerUniforms &u [[buffer(0)]]) {
