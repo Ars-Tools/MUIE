@@ -9,6 +9,9 @@ import Style
 import SwiftUI
 import Testing
 import WSP
+#if os(macOS)
+import AppKit
+#endif
 
 private enum MockSynthDestination: Int, MIDIModulationDestinationDescriptor {
     case filterCutoff = 0
@@ -190,9 +193,24 @@ struct PanelTests {
         #expect(u1 && sounding.isEmpty && mapper.heldNotes.isEmpty)
 
         let spDown = mapper.handleKeyDown(" ", onNoteOn: { _ in }, onSustainChanged: { sustain = $0 })
-        #expect(spDown && sustain)
+        #expect(spDown && sustain && mapper.isSustainHeld)
         let spUp = mapper.handleKeyUp(" ", onNoteOff: { _ in }, onSustainChanged: { sustain = $0 })
-        #expect(spUp && !sustain)
+        #expect(spUp && !sustain && !mapper.isSustainHeld)
+
+        // Untracked key-ups (e.g. releasing keys never pressed as musical notes) must return false
+        // and never emit spurious Note-Off or sustain-off callbacks.
+        var spuriousCallback = false
+        let untrackedA = mapper.handleKeyUp("a", onNoteOff: { _ in spuriousCallback = true })
+        let untrackedZ = mapper.handleKeyUp("z", onNoteOff: { _ in spuriousCallback = true })
+        let untrackedSpace = mapper.handleKeyUp(" ", onNoteOff: { _ in spuriousCallback = true }, onSustainChanged: { _ in spuriousCallback = true })
+        #expect(!untrackedA && !untrackedZ && !untrackedSpace && !spuriousCallback)
+
+        // Verify releaseAll clears both held notes and active Spacebar sustain.
+        _ = mapper.handleKeyDown("s", onNoteOn: { sounding.insert($0) })
+        _ = mapper.handleKeyDown(" ", onNoteOn: { _ in }, onSustainChanged: { sustain = $0 })
+        #expect(sounding == [50] && sustain && mapper.isSustainHeld)
+        mapper.releaseAll(onNoteOff: { sounding.remove($0) }, onSustainChanged: { sustain = $0 })
+        #expect(sounding.isEmpty && mapper.heldNotes.isEmpty && !sustain && !mapper.isSustainHeld)
 
         var pb = 0.0
         var mod = 0.5
@@ -248,4 +266,231 @@ struct PanelTests {
         let img = ImageRenderer(content: row).cgImage
         #expect(img != nil)
     }
+
+    #if os(macOS)
+    @MainActor
+    @Test("FallbackMusicalKeyResponder yields to focused SwiftUI TextField and Command shortcuts without UI-mode flags")
+    func macOSResponderChainMusicalTypingPriority() throws {
+        final class QuietKeyTestWindow: NSWindow {
+            override func noResponder(for eventSelector: Selector) {
+                // Suppress audible NSBeep for intentionally unmapped keys ('r') in unit tests.
+            }
+        }
+
+        struct HostedMusicalTextFieldView: View {
+            @State var presetName = ""
+            let onEscape: () -> Bool
+            let onReleaseAll: () -> Void
+            let onKeyDown: (Character) -> Bool
+            let onKeyUp: (Character) -> Bool
+
+            var body: some View {
+                VStack(spacing: 8) {
+                    TextField("Preset Name", text: $presetName)
+                    Text("Musical Surface")
+                }
+                .padding(12)
+                .musicalKeyHandling(
+                    onEscape: onEscape,
+                    onReleaseAll: onReleaseAll,
+                    onKeyDown: onKeyDown,
+                    onKeyUp: onKeyUp
+                )
+            }
+        }
+
+        func findEditableTextField(in root: NSView) -> NSTextField? {
+            if let tf = root as? NSTextField, tf.isEditable {
+                return tf
+            }
+            for subview in root.subviews {
+                if let found = findEditableTextField(in: subview) {
+                    return found
+                }
+            }
+            return nil
+        }
+
+        func sendKeyPair(
+            _ character: Character,
+            keyCode: UInt16 = 0,
+            modifiers: NSEvent.ModifierFlags = [],
+            to window: NSWindow
+        ) {
+            let s = String(character)
+            let down = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: s,
+                charactersIgnoringModifiers: s,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+            let up = NSEvent.keyEvent(
+                with: .keyUp,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: s,
+                charactersIgnoringModifiers: s,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+            if !window.performKeyEquivalent(with: down) {
+                window.sendEvent(down)
+            }
+            window.sendEvent(up)
+        }
+
+        _ = NSApplication.shared
+
+        var mapper = QWERTYKeyboardMapper(baseMIDI: 60, baseMIDIRange: 24...96, midiClampRange: 21...108)
+        var keyDownCalls: [Character] = []
+        var keyUpCalls: [Character] = []
+        var notesOn: [Int] = []
+        var notesOff: [Int] = []
+        var sustainStates: [Bool] = []
+        var escapeCount = 0
+        var releaseAllCount = 0
+
+        let window = QuietKeyTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 160),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let hostingView = NSHostingView(
+            rootView: HostedMusicalTextFieldView(
+                onEscape: {
+                    escapeCount += 1
+                    return true
+                },
+                onReleaseAll: {
+                    releaseAllCount += 1
+                    mapper.releaseAll(
+                        onNoteOff: { notesOff.append($0) },
+                        onSustainChanged: { sustainStates.append($0) }
+                    )
+                },
+                onKeyDown: { ch in
+                    keyDownCalls.append(ch)
+                    return mapper.handleKeyDown(
+                        ch,
+                        onNoteOn: { notesOn.append($0) },
+                        onSustainChanged: { sustainStates.append($0) }
+                    )
+                },
+                onKeyUp: { ch in
+                    keyUpCalls.append(ch)
+                    return mapper.handleKeyUp(
+                        ch,
+                        onNoteOff: { notesOff.append($0) },
+                        onSustainChanged: { sustainStates.append($0) }
+                    )
+                }
+            )
+        )
+        hostingView.frame = NSRect(x: 0, y: 0, width: 320, height: 160)
+        window.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+
+        let textField = try #require(findEditableTextField(in: hostingView))
+
+        // 1. With no control focused (window.makeFirstResponder(nil)), musical keys & Escape reach the tail responder.
+        window.makeFirstResponder(nil)
+        let uneditedSequence: [Character] = ["a", "f", "o", "r", "t", "e", " "]
+        for ch in uneditedSequence {
+            sendKeyPair(ch, to: window)
+        }
+        #expect(keyDownCalls == uneditedSequence)
+        #expect(keyUpCalls == uneditedSequence)
+        // 'a'=60, 'f'=65, 'o'=73, 'r'=unmapped, 't'=66, 'e'=63, ' '=sustain
+        #expect(notesOn == [60, 65, 73, 66, 63])
+        #expect(notesOff == [60, 65, 73, 66, 63])
+        #expect(sustainStates == [true, false])
+        #expect(mapper.heldNotes.isEmpty && !mapper.isSustainHeld)
+
+        let escDown = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false,
+            keyCode: 53
+        )!
+        window.sendEvent(escDown)
+        #expect(escapeCount == 1)
+
+        // 2. Focus the SwiftUI TextField (NSTextView field editor becomes window.firstResponder):
+        // typing musical keys & Space must go into the TextField and trigger ZERO musical callbacks.
+        keyDownCalls.removeAll()
+        keyUpCalls.removeAll()
+        notesOn.removeAll()
+        notesOff.removeAll()
+        sustainStates.removeAll()
+        escapeCount = 0
+
+        let focused = window.makeFirstResponder(textField)
+        #expect(focused)
+        #expect(window.firstResponder is NSText)
+
+        let textInputSequence: [Character] = ["a", "w", "s", "f", "z", "x", " "]
+        for ch in textInputSequence {
+            sendKeyPair(ch, to: window)
+        }
+        #expect(textField.stringValue == "awsfzx ")
+        #expect(keyDownCalls.isEmpty)
+        #expect(keyUpCalls.isEmpty)
+        #expect(notesOn.isEmpty)
+        #expect(notesOff.isEmpty)
+        #expect(sustainStates.isEmpty)
+
+        // 3. Command+Z key equivalent must not trigger octave shift or musical notes (neither in TextField nor unfocused).
+        let baseBeforeCmdZ = mapper.baseMIDI
+        sendKeyPair("z", keyCode: 6, modifiers: [.command], to: window)
+        window.makeFirstResponder(nil)
+        sendKeyPair("z", keyCode: 6, modifiers: [.command], to: window)
+        #expect(mapper.baseMIDI == baseBeforeCmdZ)
+        #expect(keyDownCalls.isEmpty)
+        #expect(keyUpCalls.isEmpty)
+        #expect(notesOn.isEmpty)
+
+        // 4. Resigning key window releases any held notes/sustain and detaches cleanly; becoming key re-attaches.
+        let aDown = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        )!
+        window.sendEvent(aDown)
+        #expect(mapper.heldNotes == [60])
+
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        #expect(releaseAllCount == 1)
+        #expect(mapper.heldNotes.isEmpty)
+        #expect(notesOff == [60])
+
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        notesOn.removeAll()
+        notesOff.removeAll()
+        sendKeyPair("a", to: window)
+        #expect(notesOn == [60] && notesOff == [60])
+    }
+    #endif
 }
