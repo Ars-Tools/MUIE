@@ -4,7 +4,7 @@
 //
 
 import Controls
-import Panels
+@testable import Panels
 import Style
 import SwiftUI
 import Testing
@@ -284,6 +284,160 @@ struct PanelTests {
 
         let img = ImageRenderer(content: row).cgImage
         #expect(img != nil)
+    }
+
+    @MainActor
+    @Test("MIDISourceChoicesView and ModulationMatrixListView filter by MessageScope, omit Learn on note routes, and tailor empty states")
+    func modulationMatrixMessageScopeFilteringAndLearnBehavior() {
+        // 1. MIDISourceChoicesView public init & CC bank ranges (0..<120 in 8 banks, omitting 120–127)
+        let allChoices = MIDISourceChoicesView { _ in }
+        let channelChoices = MIDISourceChoicesView(scope: .channel) { _ in }
+        let noteChoices = MIDISourceChoicesView(scope: .note) { _ in }
+        #expect(allChoices.scope == nil)
+        #expect(channelChoices.scope == .channel)
+        #expect(noteChoices.scope == .note)
+
+        let ranges = MIDISourceChoicesView.ccBankRanges
+        #expect(ranges.count == 8)
+        #expect(ranges.first == 0...15)
+        #expect(ranges.last == 112...119)
+        let flattenedCCs = ranges.flatMap { Array($0) }
+        #expect(flattenedCCs == Array(0..<120))
+        #expect(MIDIModulationSource.channelFeaturedSources.allSatisfy { $0.isChannelMessage })
+        #expect(MIDIModulationSource.noteFeaturedSources.allSatisfy { $0.isNoteMessage })
+
+        // 2. ModulationMatrixListView scope + fixedDestination filtering & per-row Learn visibility
+        let noteSources = MIDIModulationSource.noteFeaturedSources
+        #expect(noteSources.count >= 2)
+        let ccRoute = MIDIModulationRoute(
+            source: .cc(1),
+            polarity: .unipolar,
+            destination: MockSynthDestination.filterCutoff,
+            amount: 12.0
+        )
+        let pbRoute = MIDIModulationRoute(
+            source: .pitchBend,
+            polarity: .bipolar,
+            destination: MockSynthDestination.oscillatorDetune,
+            amount: 7.0
+        )
+        let velRoute = MIDIModulationRoute(
+            source: noteSources[0],
+            polarity: .unipolar,
+            destination: MockSynthDestination.filterCutoff,
+            amount: 8.0
+        )
+        let keyRoute = MIDIModulationRoute(
+            source: noteSources[1],
+            polarity: .bipolar,
+            destination: MockSynthDestination.oscillatorDetune,
+            amount: -6.0
+        )
+        let mixedRoutes = [ccRoute, pbRoute, velRoute, keyRoute]
+
+        let unscopedMatrix = ModulationMatrixListView(
+            routes: mixedRoutes,
+            learningRouteID: velRoute.id,
+            liveSourceValue: { _ in 0.5 },
+            onUpdateRoute: { _ in },
+            onToggleLearn: { _ in },
+            onDeleteRoute: { _ in }
+        )
+        #expect(unscopedMatrix.filteredRoutes.map(\.id) == mixedRoutes.map(\.id))
+        #expect(unscopedMatrix.showsLearnColumn)
+        #expect(unscopedMatrix.showsLearnButton(for: ccRoute))
+        #expect(unscopedMatrix.showsLearnButton(for: pbRoute))
+        #expect(!unscopedMatrix.showsLearnButton(for: velRoute))
+        #expect(!unscopedMatrix.showsLearnButton(for: keyRoute))
+
+        let channelMatrix = ModulationMatrixListView(
+            routes: mixedRoutes,
+            sourceScope: .channel,
+            learningRouteID: ccRoute.id,
+            liveSourceValue: { _ in 0.5 },
+            onUpdateRoute: { _ in },
+            onToggleLearn: { _ in },
+            onDeleteRoute: { _ in }
+        )
+        #expect(channelMatrix.filteredRoutes.map(\.id) == [ccRoute.id, pbRoute.id])
+        #expect(channelMatrix.showsLearnColumn)
+        #expect(channelMatrix.showsLearnButton(for: ccRoute))
+
+        let noteMatrix = ModulationMatrixListView(
+            routes: mixedRoutes,
+            sourceScope: .note,
+            liveSourceValue: { _ in 0.5 },
+            onUpdateRoute: { _ in },
+            onDeleteRoute: { _ in }
+        )
+        #expect(noteMatrix.filteredRoutes.map(\.id) == [velRoute.id, keyRoute.id])
+        #expect(!noteMatrix.showsLearnColumn)
+        #expect(!noteMatrix.showsLearnButton(for: velRoute))
+        #expect(!noteMatrix.showsLearnButton(for: keyRoute))
+
+        let fixedNoteMatrix = ModulationMatrixListView(
+            routes: mixedRoutes,
+            fixedDestination: .filterCutoff,
+            sourceScope: .note,
+            liveSourceValue: { _ in 0.5 },
+            onUpdateRoute: { _ in },
+            onDeleteRoute: { _ in }
+        )
+        #expect(fixedNoteMatrix.filteredRoutes.map(\.id) == [velRoute.id])
+
+        // 3. Tailored empty-state messages across (fixedDestination != nil, sourceScope)
+        let emptyChannel = ModulationMatrixListView<MockSynthDestination>(
+            routes: [],
+            sourceScope: .channel,
+            liveSourceValue: { _ in 0.0 },
+            onUpdateRoute: { _ in },
+            onDeleteRoute: { _ in }
+        )
+        let emptyNote = ModulationMatrixListView<MockSynthDestination>(
+            routes: [],
+            sourceScope: .note,
+            liveSourceValue: { _ in 0.0 },
+            onUpdateRoute: { _ in },
+            onDeleteRoute: { _ in }
+        )
+        let emptyFixedChannel = ModulationMatrixListView<MockSynthDestination>(
+            routes: [],
+            fixedDestination: .filterCutoff,
+            sourceScope: .channel,
+            liveSourceValue: { _ in 0.0 },
+            onUpdateRoute: { _ in },
+            onDeleteRoute: { _ in }
+        )
+        let emptyFixedNote = ModulationMatrixListView<MockSynthDestination>(
+            routes: [],
+            fixedDestination: .filterCutoff,
+            sourceScope: .note,
+            liveSourceValue: { _ in 0.0 },
+            onUpdateRoute: { _ in },
+            onDeleteRoute: { _ in }
+        )
+        #expect(emptyChannel.emptyStateMessage == "No channel message mappings — click Add Route or choose a template.")
+        #expect(emptyNote.emptyStateMessage == "No note message mappings — click Add Route to scale parameters by velocity or key position.")
+        #expect(emptyFixedChannel.emptyStateMessage.contains("channel"))
+        #expect(emptyFixedNote.emptyStateMessage.contains("note"))
+
+        // 4. Offscreen rendering of scoped source menus, populated matrices, and empty states
+        let scopedPreview = VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Menu("All") { allChoices }
+                Menu("Channel") { channelChoices }
+                Menu("Note") { noteChoices }
+            }
+            unscopedMatrix.frame(height: 200)
+            channelMatrix.frame(height: 120)
+            noteMatrix.frame(height: 120)
+            emptyChannel.frame(height: 80)
+            emptyNote.frame(height: 80)
+        }
+        .instrumentTheme(StudioDarkTheme())
+        .frame(width: 720, height: 740)
+
+        #expect(ImageRenderer(content: scopedPreview).cgImage != nil)
     }
 
     #if os(macOS)

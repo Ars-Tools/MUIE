@@ -8,30 +8,65 @@ import Style
 import SwiftUI
 import WSP
 
-// MARK: - MIDI Source Menu Choices (Featured + 128 CCs in 8 Banks of 16)
+// MARK: - MIDI Source Menu Choices (Scoped Channel Controllers, CC 0–119, and Note Messages)
 
 public struct MIDISourceChoicesView: View {
+    public let scope: MIDIModulationSource.MessageScope?
     public let onPick: (MIDIModulationSource) -> Void
 
-    public init(onPick: @escaping (MIDIModulationSource) -> Void) {
+    static let ccBankRanges: [ClosedRange<UInt8>] = (0..<8).map { bank in
+        let lo = UInt8(bank * 16)
+        let hi = min(lo + 15, 119)
+        return lo...hi
+    }
+
+    public init(
+        scope: MIDIModulationSource.MessageScope? = nil,
+        onPick: @escaping (MIDIModulationSource) -> Void
+    ) {
+        self.scope = scope
         self.onPick = onPick
     }
 
-    public var body: some View {
-        Section("Performance Controllers") {
-            ForEach(MIDIModulationSource.featuredSources, id: \.rawCode) { src in
-                Button(src.displayName) { onPick(src) }
-            }
-        }
-        Section("All MIDI CC (0–127)") {
-            ForEach(0..<8, id: \.self) { bank in
-                let lo = bank * 16
-                let hi = lo + 15
-                Menu("CC \(lo)–\(hi)") {
-                    ForEach(lo...hi, id: \.self) { ccInt in
-                        let src = MIDIModulationSource.cc(UInt8(ccInt))
+    @ViewBuilder
+    private var ccBanksSection: some View {
+        Section("All MIDI CC (0–119)") {
+            ForEach(Self.ccBankRanges, id: \.lowerBound) { range in
+                Menu("CC \(range.lowerBound)–\(range.upperBound)") {
+                    ForEach(range, id: \.self) { cc in
+                        let src = MIDIModulationSource.cc(cc)
                         Button(src.displayName) { onPick(src) }
                     }
+                }
+            }
+        }
+    }
+
+    public var body: some View {
+        switch scope {
+        case .channel:
+            Section("Channel Controllers") {
+                ForEach(MIDIModulationSource.channelFeaturedSources, id: \.rawCode) { src in
+                    Button(src.displayName) { onPick(src) }
+                }
+            }
+            ccBanksSection
+        case .note:
+            Section("Note Messages") {
+                ForEach(MIDIModulationSource.noteFeaturedSources, id: \.rawCode) { src in
+                    Button(src.displayName) { onPick(src) }
+                }
+            }
+        case nil:
+            Section("Channel Messages") {
+                ForEach(MIDIModulationSource.channelFeaturedSources, id: \.rawCode) { src in
+                    Button(src.displayName) { onPick(src) }
+                }
+            }
+            ccBanksSection
+            Section("Note Messages") {
+                ForEach(MIDIModulationSource.noteFeaturedSources, id: \.rawCode) { src in
+                    Button(src.displayName) { onPick(src) }
                 }
             }
         }
@@ -215,6 +250,7 @@ public struct MIDIMapBadge: View {
 public struct ModulationMatrixListView<Destination: MIDIModulationDestinationDescriptor>: View {
     public let routes: [MIDIModulationRoute<Destination>]
     public var fixedDestination: Destination?
+    public var sourceScope: MIDIModulationSource.MessageScope?
     public var learningRouteID: UUID?
     public var accentRoleForDestination: (Destination) -> AccentRole
     public let liveSourceValue: (MIDIModulationSource) -> Double
@@ -228,16 +264,18 @@ public struct ModulationMatrixListView<Destination: MIDIModulationDestinationDes
     public init(
         routes: [MIDIModulationRoute<Destination>],
         fixedDestination: Destination? = nil,
+        sourceScope: MIDIModulationSource.MessageScope? = nil,
         learningRouteID: UUID? = nil,
         accentRoleForDestination: @escaping (Destination) -> AccentRole = { _ in .primary },
         liveSourceValue: @escaping (MIDIModulationSource) -> Double,
         onUpdateRoute: @escaping (MIDIModulationRoute<Destination>) -> Void,
         onBeginEdit: @escaping () -> Void = {},
-        onToggleLearn: @escaping (UUID) -> Void,
+        onToggleLearn: @escaping (UUID) -> Void = { _ in },
         onDeleteRoute: @escaping (UUID) -> Void
     ) {
         self.routes = routes
         self.fixedDestination = fixedDestination
+        self.sourceScope = sourceScope
         self.learningRouteID = learningRouteID
         self.accentRoleForDestination = accentRoleForDestination
         self.liveSourceValue = liveSourceValue
@@ -245,6 +283,48 @@ public struct ModulationMatrixListView<Destination: MIDIModulationDestinationDes
         self.onBeginEdit = onBeginEdit
         self.onToggleLearn = onToggleLearn
         self.onDeleteRoute = onDeleteRoute
+    }
+
+    var filteredRoutes: [MIDIModulationRoute<Destination>] {
+        routes.filter { route in
+            (fixedDestination == nil || route.destination == fixedDestination)
+                && (sourceScope == nil || route.source.messageScope == sourceScope)
+        }
+    }
+
+    var showsLearnColumn: Bool {
+        switch sourceScope {
+        case .note:
+            false
+        case .channel, nil:
+            true
+        }
+    }
+
+    func showsLearnButton(for route: MIDIModulationRoute<Destination>) -> Bool {
+        switch (showsLearnColumn, route.source.isNoteMessage) {
+        case (true, false):
+            true
+        case (false, _), (true, true):
+            false
+        }
+    }
+
+    var emptyStateMessage: String {
+        switch (fixedDestination != nil, sourceScope) {
+        case (false, .channel):
+            "No channel message mappings — click Add Route or choose a template."
+        case (false, .note):
+            "No note message mappings — click Add Route to scale parameters by velocity or key position."
+        case (false, nil):
+            "No mappings yet — click Add Route to create a modulation mapping."
+        case (true, .channel):
+            "No channel controller mappings for this parameter yet."
+        case (true, .note):
+            "No note message mappings for this parameter yet."
+        case (true, nil):
+            "No mappings for this parameter yet."
+        }
     }
 
     private var orderedCategoryTitles: [String] {
@@ -258,12 +338,15 @@ public struct ModulationMatrixListView<Destination: MIDIModulationDestinationDes
 
     public var body: some View {
         let s = theme.surface
-        let filtered = routes.filter { fixedDestination == nil || $0.destination == fixedDestination }
+        let filtered = filteredRoutes
         let rowsContent = VStack(spacing: 6) {
             ForEach(filtered) { route in
                 ModulationRouteRow(
                     route: route,
                     fixedDestination: fixedDestination != nil,
+                    sourceScope: sourceScope,
+                    showsLearnColumn: showsLearnColumn,
+                    showsLearnButton: showsLearnButton(for: route),
                     categoryTitles: orderedCategoryTitles,
                     isLearning: learningRouteID == route.id,
                     accentRole: accentRoleForDestination(route.destination),
@@ -280,7 +363,9 @@ public struct ModulationMatrixListView<Destination: MIDIModulationDestinationDes
             HStack(spacing: 8) {
                 Text("ON").frame(width: 24)
                 Text("SOURCE").frame(width: 170, alignment: .leading)
-                Text("LEARN").frame(width: 50)
+                if showsLearnColumn {
+                    Text("LEARN").frame(width: 50)
+                }
                 Text("CURVE").frame(width: 66)
                 Text("LIVE").frame(width: 50)
                 Text(fixedDestination == nil ? "DESTINATION" : "CHANGE")
@@ -294,9 +379,12 @@ public struct ModulationMatrixListView<Destination: MIDIModulationDestinationDes
 
             if filtered.isEmpty {
                 Spacer()
-                Text("No mappings yet")
-                    .font(.system(size: 16, weight: .medium))
+                Text(emptyStateMessage)
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(s.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity)
                 Spacer()
             } else {
                 ViewThatFits(in: .vertical) {
@@ -313,6 +401,9 @@ public struct ModulationMatrixListView<Destination: MIDIModulationDestinationDes
 private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescriptor>: View {
     let route: MIDIModulationRoute<Destination>
     let fixedDestination: Bool
+    let sourceScope: MIDIModulationSource.MessageScope?
+    let showsLearnColumn: Bool
+    let showsLearnButton: Bool
     let categoryTitles: [String]
     let isLearning: Bool
     let accentRole: AccentRole
@@ -327,6 +418,7 @@ private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescript
     var body: some View {
         let s = theme.surface
         let accent = s.color(for: accentRole)
+        let activeLearning = isLearning && showsLearnButton
         let shaped = route.polarity.shape(
             rawValue: Float(liveValue),
             sourceIsBipolar: route.source.isNaturallyBipolar
@@ -349,12 +441,18 @@ private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescript
             .accessibilityLabel(route.isEnabled ? "Disable mapping" : "Enable mapping")
 
             Menu {
-                MIDISourceChoicesView { source in
+                MIDISourceChoicesView(scope: sourceScope) { source in
                     onBeginEdit()
                     var next = route
                     next.source = source
-                    if source.isNaturallyBipolar { next.polarity = .bipolar }
-                    else if next.polarity == .bipolar { next.polarity = .unipolar }
+                    switch (source.isNaturallyBipolar, next.polarity == .bipolar) {
+                    case (true, _):
+                        next.polarity = .bipolar
+                    case (false, true):
+                        next.polarity = .unipolar
+                    case (false, false):
+                        break
+                    }
                     onUpdate(next)
                 }
             } label: {
@@ -364,13 +462,20 @@ private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescript
             .buttonStyle(.plain)
             .focusEffectDisabled()
 
-            PushButton(
-                isLearning ? "Move…" : "Learn",
-                accent: s.highlightBright,
-                prominent: isLearning,
-                action: onToggleLearn
-            )
-            .frame(width: 50)
+            switch (showsLearnColumn, showsLearnButton) {
+            case (false, _):
+                EmptyView()
+            case (true, false):
+                Spacer().frame(width: 50)
+            case (true, true):
+                PushButton(
+                    activeLearning ? "Move…" : "Learn",
+                    accent: s.highlightBright,
+                    prominent: activeLearning,
+                    action: onToggleLearn
+                )
+                .frame(width: 50)
+            }
 
             Button {
                 onBeginEdit()
@@ -472,8 +577,8 @@ private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescript
         .overlay(
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(
-                    isLearning ? s.highlightBright : accent.opacity(route.isEnabled ? 0.28 : 0.08),
-                    lineWidth: isLearning ? 1.2 : 0.7
+                    activeLearning ? s.highlightBright : accent.opacity(route.isEnabled ? 0.28 : 0.08),
+                    lineWidth: activeLearning ? 1.2 : 0.7
                 )
         )
     }

@@ -1,5 +1,5 @@
 {
-  "originHash" : "dfb063fe2adb95189d9a5f67efd43a9190b4011434bbb159377443dafe6ffeee",
+  "originHash" : "ca921b2234bf49a4d19b8b89af1370a1e112430ca568e0e0822eb4e2dcc1ffc0",
   "pins" : [
     {
       "identity" : "fcikernel",
@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ars-tools/muse",
       "state" : {
-        "branch" : "release",
-        "revision" : "71a789e2623b76d4519fcf30e728f3125955d62d"
+        "branch" : "experimental",
+        "revision" : "5ce10b7fe61330181530e548666b4b51249d4ac6"
       }
     },
     {
@@ -43,7 +43,7 @@
       "location" : "https://github.com/ars-tools/mute.git",
       "state" : {
         "branch" : "experimental",
-        "revision" : "d557ad5499908d5590fc899d1f8c60b53dd9bf45"
+        "revision" : "d140d6b2384e6dbd78db0e5dd5e77ff7a89cff9a"
       }
     }
   ],
