@@ -248,6 +248,25 @@ struct PanelTests {
 
         let img = ImageRenderer(content: combined).cgImage
         #expect(img != nil)
+
+        let overflowRoutes = (0..<6).map { i in
+            MIDIModulationRoute(
+                source: .cc(UInt8(i + 1)),
+                polarity: .unipolar,
+                destination: i.isMultiple(of: 2) ? MockSynthDestination.filterCutoff : .oscillatorDetune,
+                amount: Double(i + 1) * 2.0
+            )
+        }
+        let overflowMatrix = ModulationMatrixListView(
+            routes: overflowRoutes,
+            liveSourceValue: { _ in 0.5 },
+            onUpdateRoute: { _ in },
+            onToggleLearn: { _ in },
+            onDeleteRoute: { _ in }
+        )
+        .instrumentTheme(StudioDarkTheme())
+        .frame(width: 680, height: 140)
+        #expect(ImageRenderer(content: overflowMatrix).cgImage != nil)
     }
 
     @MainActor

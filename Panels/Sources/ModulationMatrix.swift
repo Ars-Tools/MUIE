@@ -302,6 +302,7 @@ public struct ModulationMatrixListView<Destination: MIDIModulationDestinationDes
                 ViewThatFits(in: .vertical) {
                     rowsContent.fixedSize(horizontal: false, vertical: true)
                     ScrollView { rowsContent }
+                        .scrollIndicators(.visible)
                 }
             }
             Spacer(minLength: 0)
