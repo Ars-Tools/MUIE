@@ -19,6 +19,8 @@ let package = Package(
         .library(name: "MUIE.Visualizers", targets: ["Visualizers"]),
     ],
     dependencies: [
+        .package(url: "https://github.com/ars-tools/muce", branch: "release"),
+        .package(url: "https://github.com/ars-tools/muse", branch: "experimental"),
         .package(url: "https://github.com/ars-tools/muge.git", branch: "experimental"),
         .package(url: "https://github.com/ars-tools/mute.git", branch: "experimental"),
     ],
@@ -48,15 +50,26 @@ let package = Package(
             name: "Visualizers",
             dependencies: [
                 "Style",
+                .product(name: "MUCE.Auxiliary", package: "muce"),
+                .product(name: "MUSE.Essentials", package: "muse"),
                 .product(name: "MUGE.Viewport", package: "muge"),
             ],
             path: .some("Visualizers/Sources"),
+            cSettings: [
+                .define("ACCELERATE_NEW_LAPACK"),
+            ],
             swiftSettings: sharedSwiftSettings,
             linkerSettings: [
                 .linkedFramework("Accelerate"),
                 .linkedFramework("Metal"),
                 .linkedFramework("QuartzCore"),
             ]
+        ),
+        .testTarget(
+            name: "ControlTests",
+            dependencies: ["Style", "Controls"],
+            path: .some("Controls/Tests"),
+            swiftSettings: sharedSwiftSettings
         ),
         .testTarget(
             name: "PanelTests",
@@ -73,6 +86,9 @@ let package = Package(
             name: "VisualizerTests",
             dependencies: ["Style", "Visualizers"],
             path: .some("Visualizers/Tests"),
+            cSettings: [
+                .define("ACCELERATE_NEW_LAPACK"),
+            ],
             swiftSettings: sharedSwiftSettings
         ),
     ]

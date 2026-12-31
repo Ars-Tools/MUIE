@@ -203,6 +203,7 @@ public enum ValueMapping: Sendable, Equatable {
 
     public func toNormalized(_ value: Double) -> Double {
         let r = bounds
+        guard !value.isNaN else { return 0.0 }
         let clamped = max(r.lowerBound, min(r.upperBound, value))
         let span = r.upperBound - r.lowerBound
         guard span > 1.0e-12 else { return 0.0 }
@@ -213,7 +214,7 @@ public enum ValueMapping: Sendable, Equatable {
         case .logarithmic:
             let lo = max(1.0e-9, r.lowerBound)
             let hi = max(lo * 1.0001, r.upperBound)
-            let v = max(lo, min(hi, value))
+            let v = max(lo, min(hi, clamped))
             return log(v / lo) / log(hi / lo)
         case .power(_, let exp):
             let u = (clamped - r.lowerBound) / span
@@ -223,6 +224,7 @@ public enum ValueMapping: Sendable, Equatable {
 
     public func fromNormalized(_ normalized: Double) -> Double {
         let r = bounds
+        guard !normalized.isNaN else { return r.lowerBound }
         let u = max(0.0, min(1.0, normalized))
         let span = r.upperBound - r.lowerBound
 
@@ -239,6 +241,25 @@ public enum ValueMapping: Sendable, Equatable {
     }
 }
 
+// MARK: - SI / Greek-Safe ASCII Uppercasing
+
+public extension String {
+    /// Uppercases ASCII letters (`a`–`z` -> `A`–`Z`) while preserving SI/Greek symbols (`μ`, `ρ`, `β`, `Ω`).
+    var asciiUppercased: String {
+        var result = String()
+        result.reserveCapacity(utf8.count)
+        for scalar in unicodeScalars {
+            if scalar.value >= 0x61 && scalar.value <= 0x7A,
+               let upper = UnicodeScalar(scalar.value - 0x20) {
+                result.unicodeScalars.append(upper)
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+}
+
 // MARK: - Abstract Parameter Slot Protocol & Standalone ValueSlot
 
 /// AudioToolbox-independent UI binding contract for continuous synth/effect parameters.
@@ -249,6 +270,7 @@ public protocol ParameterSlot: AnyObject {
     var displayName: String { get }
     var unitName: String { get }
     var range: ClosedRange<Double> { get }
+    var mapping: ValueMapping { get }
     var defaultValue: Double { get }
     var currentValue: Double { get }
 
@@ -259,6 +281,9 @@ public protocol ParameterSlot: AnyObject {
 }
 
 extension ParameterSlot {
+    @MainActor
+    public var mapping: ValueMapping { .linear(range) }
+
     @MainActor
     public func binding() -> Binding<Double> {
         Binding(
@@ -276,6 +301,7 @@ public final class ValueSlot: ParameterSlot {
     public let displayName: String
     public let unitName: String
     public let range: ClosedRange<Double>
+    public let mapping: ValueMapping
     public let defaultValue: Double
     public private(set) var currentValue: Double
 
@@ -290,12 +316,32 @@ public final class ValueSlot: ParameterSlot {
         self.displayName = displayName
         self.unitName = unitName
         self.range = range
+        self.mapping = .linear(range)
         let clamped = max(range.lowerBound, min(range.upperBound, defaultValue))
         self.defaultValue = clamped
         self.currentValue = clamped
     }
 
+    public init(
+        identifier: String = "param",
+        displayName: String = "Parameter",
+        unitName: String = "",
+        mapping: ValueMapping,
+        defaultValue: Double
+    ) {
+        let bounds = mapping.bounds
+        self.identifier = identifier
+        self.displayName = displayName
+        self.unitName = unitName
+        self.range = bounds
+        self.mapping = mapping
+        let clamped = max(bounds.lowerBound, min(bounds.upperBound, defaultValue))
+        self.defaultValue = clamped
+        self.currentValue = clamped
+    }
+
     public func setValue(_ newValue: Double) {
+        guard !newValue.isNaN else { return }
         currentValue = max(range.lowerBound, min(range.upperBound, newValue))
     }
 

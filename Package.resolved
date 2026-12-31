@@ -1,13 +1,13 @@
 {
-  "originHash" : "ca921b2234bf49a4d19b8b89af1370a1e112430ca568e0e0822eb4e2dcc1ffc0",
+  "originHash" : "92a12333cc854214e2994c9b97ab61e5af90df40dbe6f1fcd2927b1d01c40341",
   "pins" : [
     {
       "identity" : "fcikernel",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Ars-Tools/fcikernel",
       "state" : {
-        "revision" : "38d2e8d1fb02134c094380278127a5d3af20a5c4",
-        "version" : "0.0.1"
+        "revision" : "325b27d0985974dc9f3d5c496119ad886fd46362",
+        "version" : "0.1.0"
       }
     },
     {
@@ -16,7 +16,7 @@
       "location" : "https://github.com/ars-tools/muce",
       "state" : {
         "branch" : "release",
-        "revision" : "dd56206f4d1b8e187b9c53096f3752bc7827a633"
+        "revision" : "cc0e75f5ab487d04cb64b76dfc5496cd3fbe9915"
       }
     },
     {
@@ -25,7 +25,7 @@
       "location" : "https://github.com/ars-tools/muge.git",
       "state" : {
         "branch" : "experimental",
-        "revision" : "92c88b36e6ea6160de283facd3f60569d46a169f"
+        "revision" : "235e2bda3de0051b366fa9acc31916181eaf0095"
       }
     },
     {
@@ -34,7 +34,7 @@
       "location" : "https://github.com/ars-tools/muse",
       "state" : {
         "branch" : "experimental",
-        "revision" : "5ce10b7fe61330181530e548666b4b51249d4ac6"
+        "revision" : "7452adf11fd098b00c478e21c903cf0fc5b6ea57"
       }
     },
     {
@@ -43,7 +43,7 @@
       "location" : "https://github.com/ars-tools/mute.git",
       "state" : {
         "branch" : "experimental",
-        "revision" : "d140d6b2384e6dbd78db0e5dd5e77ff7a89cff9a"
+        "revision" : "cf9e82ae0a58524aae4d9da2fbdcfe04f1dce707"
       }
     }
   ],

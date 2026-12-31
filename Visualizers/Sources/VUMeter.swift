@@ -137,11 +137,17 @@ public struct VUMeterView: View {
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title ?? "VU Meter")
+        .accessibilityValue({
+            let v = vu()
+            return v.isFinite ? String(format: "%+.1f VU", v) : "-∞ VU"
+        }())
     }
 
     @ViewBuilder
     private func labels(in size: CGSize, surface s: SurfaceStyle) -> some View {
+        let resolvedPalette = style.palette ?? .derived(from: s, accent: accent)
         let color = style.labelColor ?? s.secondaryText
+        let warningColor = resolvedPalette.warning
         let design = style.labelFontDesign ?? s.readoutFontDesign
         let fontSize = max(6.5, size.height * 0.10)
         if style.showsLabels && showsScaleLabels {
@@ -151,13 +157,13 @@ public struct VUMeterView: View {
                                                   sweepDegrees: style.sweepDegrees, in: size)
                 Text(String(format: "%.0f", abs(mark)))
                     .font(.system(size: fontSize, weight: .medium, design: design))
-                    .foregroundStyle(mark > 0 ? Color(red: 0.78, green: 0.12, blue: 0.08) : color)
+                    .foregroundStyle(mark > 0 ? warningColor : color)
                     .position(point)
             }
             Text("−").font(.system(size: fontSize * 1.2, weight: .bold, design: design)).foregroundStyle(color)
                 .position(x: size.width * 0.075, y: size.height * 0.62)
             Text("+").font(.system(size: fontSize * 1.2, weight: .bold, design: design))
-                .foregroundStyle(Color(red: 0.78, green: 0.12, blue: 0.08))
+                .foregroundStyle(warningColor)
                 .position(x: size.width * 0.925, y: size.height * 0.62)
         }
         if let title {

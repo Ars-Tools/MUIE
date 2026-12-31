@@ -664,6 +664,63 @@ struct PanelTests {
         notesOff.removeAll()
         sendKeyPair("a", to: window)
         #expect(notesOn == [60] && notesOff == [60])
+
+        // 5. Pressing ';' (keyCode 41) then holding Shift before releasing ';' (delivering ':' on keyUp)
+        // must release the originally triggered E5 (MIDI 76) cleanly with zero stuck notes.
+        notesOn.removeAll()
+        notesOff.removeAll()
+        let semiDown = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: ";",
+            charactersIgnoringModifiers: ";",
+            isARepeat: false,
+            keyCode: 41
+        )!
+        let colonUp = NSEvent.keyEvent(
+            with: .keyUp,
+            location: .zero,
+            modifierFlags: [.shift],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: ":",
+            charactersIgnoringModifiers: ":",
+            isARepeat: false,
+            keyCode: 41
+        )!
+        window.sendEvent(semiDown)
+        #expect(mapper.heldNotes == [76] && notesOn == [76])
+        window.sendEvent(colonUp)
+        #expect(mapper.heldNotes.isEmpty && notesOff == [76])
+
+        // 6. Holding a musical key and moving focus into a TextField inside the same key window
+        // immediately releases held notes without waiting for window resignation.
+        notesOn.removeAll()
+        notesOff.removeAll()
+        let prevReleaseCount = releaseAllCount
+        let holdG = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "g",
+            charactersIgnoringModifiers: "g",
+            isARepeat: false,
+            keyCode: 5
+        )!
+        window.sendEvent(holdG)
+        #expect(mapper.heldNotes == [67])
+        #expect(window.makeFirstResponder(textField))
+        window.update()
+        #expect(releaseAllCount > prevReleaseCount)
+        #expect(mapper.heldNotes.isEmpty && notesOff == [67])
     }
     #endif
 }

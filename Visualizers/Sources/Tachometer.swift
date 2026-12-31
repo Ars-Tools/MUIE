@@ -48,18 +48,33 @@ public struct TachometerNeedle: Sendable, Equatable {
     }
 
     public mutating func advance(toward target: Double, by dt: Double, ballistics: TachometerBallistics) {
-        let goal = max(0, min(1, target))
-        let step = max(0, dt)
+        let safeTarget = target.isNaN ? position : target
+        let safeDT = dt.isNaN ? 0 : dt
+        let goal = max(0, min(1, safeTarget))
+        let step = max(0, safeDT)
         let tau = goal > position ? ballistics.attackSeconds : ballistics.releaseSeconds
         position += (goal - position) * (1 - exp(-step / tau))
+        if step > 0 && abs(goal - position) < 1.0e-5 {
+            position = goal
+        }
         if goal >= peak {
             peak = goal
             holdRemaining = ballistics.peakHoldSeconds
         } else if holdRemaining > 0 {
-            holdRemaining -= step
+            holdRemaining = max(0, holdRemaining - step)
         } else {
             peak = max(goal, peak - ballistics.peakFallPerSecond * step)
+            if step > 0 && abs(goal - peak) < 1.0e-5 {
+                peak = goal
+            }
         }
+    }
+
+    public func isSettled(at target: Double, tolerance: Double = 1.0e-4) -> Bool {
+        let goal = max(0, min(1, target.isNaN ? position : target))
+        return abs(position - goal) <= tolerance
+            && holdRemaining <= 0
+            && abs(peak - goal) <= tolerance
     }
 }
 
@@ -141,7 +156,7 @@ public extension View {
 
 // MARK: - Renderer
 
-private struct TachometerUniformsSwift {
+private struct TachometerUniformsSwift: Equatable {
     var viewportSize: SIMD2<Float>
     var value: Float
     var peak: Float
@@ -189,6 +204,8 @@ public final class TachometerRenderer: @unchecked Sendable {
     private let argumentTable: any MTL4ArgumentTable
     private var origin: CMTime?
     private var lastPresentation: CMTime?
+    private var lastPresentedUniforms: TachometerUniformsSwift?
+    package private(set) var encodedFrameCount: Int = 0
 
     private struct BundleLibraryKey: Hashable {
         let bundleID: String
@@ -353,14 +370,9 @@ public final class TachometerRenderer: @unchecked Sendable {
         (max(0, min(1, u)) - 0.5) * sweepDegrees * .pi / 180
     }
 
-    private func encode(into cmdBuf: any MTL4CommandBuffer, target: any MTLTexture, slot: Int, time: Double) -> Bool {
-        let pass = MTL4RenderPassDescriptor()
-        pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .dontCare
-        pass.colorAttachments[0].storeAction = .store
-        guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return false }
-        let u = TachometerUniformsSwift(
-            viewportSize: SIMD2(Float(target.width), Float(target.height)),
+    private func makeUniforms(viewport: SIMD2<Float>, time: Double) -> TachometerUniformsSwift {
+        TachometerUniformsSwift(
+            viewportSize: viewport,
             value: Float(needle.position), peak: Float(needle.peak), timeSeconds: Float(time),
             sweep: Float(sweepDegrees * .pi / 180),
             majorTicks: Int32(max(0, majorTicks)), minorTicks: Int32(max(1, minorTicks)),
@@ -368,6 +380,19 @@ public final class TachometerRenderer: @unchecked Sendable {
             backgroundColor: palette.0, faceColor: palette.1, bezelColor: palette.2, tickColor: palette.3,
             needleColor: palette.4, warningColor: palette.5, peakColor: palette.6
         )
+    }
+
+    private func encode(
+        into cmdBuf: any MTL4CommandBuffer,
+        target: any MTLTexture,
+        slot: Int,
+        uniforms u: TachometerUniformsSwift
+    ) -> Bool {
+        let pass = MTL4RenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return false }
         let offset = (slot % metal4.slotCount) * Self.uniformStride
         uniformBuffer.contents().advanced(by: offset).storeBytes(of: u, as: TachometerUniformsSwift.self)
         argumentTable.setAddress(uniformBuffer.gpuAddress + UInt64(offset), index: 0)
@@ -375,6 +400,7 @@ public final class TachometerRenderer: @unchecked Sendable {
         enc.setArgumentTable(argumentTable, stages: .fragment)
         enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
+        encodedFrameCount &+= 1
         return true
     }
 
@@ -390,18 +416,37 @@ public final class TachometerRenderer: @unchecked Sendable {
             if let origin { elapsed = max(0, (now - origin).seconds) }
             lastPresentation = now
         }
-        needle.advance(toward: normalized(value()), by: dt, ballistics: ballistics)
+        let target = normalized(value())
+        needle.advance(toward: target, by: dt, ballistics: ballistics)
+        let settled = !usesCustomShader && needle.isSettled(at: target)
+        if settled {
+            needle.position = target
+            needle.peak = target
+        }
+
         let drawable = frame.drawable
+        let viewport = SIMD2(Float(drawable.texture.width), Float(drawable.texture.height))
+        let u = makeUniforms(viewport: viewport, time: usesCustomShader ? elapsed : 0)
+
         metal4.present(frame) { slot, cmdBuf in
-            encode(into: cmdBuf, target: drawable.texture, slot: slot, time: elapsed)
+            if settled && lastPresentedUniforms == u {
+                return false
+            }
+            guard encode(into: cmdBuf, target: drawable.texture, slot: slot, uniforms: u) else {
+                return false
+            }
+            lastPresentedUniforms = u
+            return true
         }
     }
 
     /// Headless snapshot with the needle and peak placed directly (no ballistics).
     public func renderOffscreenCGImage(width: Int, height: Int, value: Double, peak: Double? = nil) -> CGImage? {
         needle = TachometerNeedle(position: normalized(value), peak: normalized(peak ?? value))
+        let viewport = SIMD2(Float(max(1, width)), Float(max(1, height)))
+        let u = makeUniforms(viewport: viewport, time: 0)
         guard let tex = metal4.renderOffscreen(width: width, height: height, encode: { slot, cmdBuf, target in
-            encode(into: cmdBuf, target: target, slot: slot, time: 0)
+            encode(into: cmdBuf, target: target, slot: slot, uniforms: u)
         }) else { return nil }
         return MetalOffscreen.makeCGImage(from: tex)
     }
@@ -507,5 +552,9 @@ public struct TachometerView: View {
         .aspectRatio(1, contentMode: .fit)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title ?? "Meter")
+        .accessibilityValue({
+            let v = value()
+            return v.isFinite ? String(format: "%.2f", v) : "0.00"
+        }())
     }
 }

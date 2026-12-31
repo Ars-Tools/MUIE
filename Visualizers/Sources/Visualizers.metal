@@ -117,23 +117,46 @@ struct SpectrumUniforms {
     float4 peakHoldColor;
 };
 
-static inline float sampleLogSpectrumBin(
+// Sub-bin linear interpolation at low frequencies, transitioning smoothly to max-envelope
+// pooling across the pixel's log-frequency footprint at high frequencies so narrowband upper
+// harmonics (5–20 kHz) never fall between pixel centers or shimmer on resize.
+static inline float sampleLogSpectrumEnvelope(
     texture2d<float, access::read> specTex,
     uint row,
-    float uvX,
+    float uFreq,
+    float duFreq,
     float minFreq,
     float maxFreq,
     float nyquist,
     int binCount
 ) {
-    float freq = minFreq * pow(max(1.001f, maxFreq / minFreq), clamp(uvX, 0.0f, 1.0f));
-    float fBin = clamp((freq / max(1.0f, nyquist)) * float(binCount - 1), 0.0f, float(binCount - 1));
-    int b0 = int(floor(fBin));
-    int b1 = min(binCount - 1, b0 + 1);
-    float t = fBin - float(b0);
-    float v0 = specTex.read(uint2(uint(b0), row)).r;
-    float v1 = specTex.read(uint2(uint(b1), row)).r;
-    return mix(v0, v1, t);
+    int safeBins = max(2, binCount);
+    float maxBinF = float(safeBins - 1);
+    float ratio = max(1.001f, maxFreq / max(1.0f, minFreq));
+    float invNyq = maxBinF / max(1.0f, nyquist);
+
+    float uLo = clamp(uFreq - 0.5f * duFreq, 0.0f, 1.0f);
+    float uHi = clamp(uFreq + 0.5f * duFreq, 0.0f, 1.0f);
+    float fBinLo = clamp(minFreq * pow(ratio, uLo) * invNyq, 0.0f, maxBinF);
+    float fBinHi = clamp(minFreq * pow(ratio, uHi) * invNyq, 0.0f, maxBinF);
+
+    if (fBinHi - fBinLo <= 1.25f) {
+        float fCenter = clamp(minFreq * pow(ratio, clamp(uFreq, 0.0f, 1.0f)) * invNyq, 0.0f, maxBinF);
+        int b0 = int(floor(fCenter));
+        int b1 = min(safeBins - 1, b0 + 1);
+        float t = fCenter - float(b0);
+        float v0 = specTex.read(uint2(uint(b0), row)).r;
+        float v1 = specTex.read(uint2(uint(b1), row)).r;
+        return mix(v0, v1, t);
+    }
+
+    int loBin = clamp(int(floor(fBinLo)), 0, safeBins - 1);
+    int hiBin = clamp(int(ceil(fBinHi)), loBin, min(safeBins - 1, loBin + 63));
+    float peak = -200.0f;
+    for (int b = loBin; b <= hiBin; ++b) {
+        peak = max(peak, specTex.read(uint2(uint(b), row)).r);
+    }
+    return peak;
 }
 
 fragment float4 fs_spectrum(
@@ -164,8 +187,8 @@ fragment float4 fs_spectrum(
         }
     }
 
-    float liveDB = sampleLogSpectrumBin(specTex, 0u, uv.x, u.minFreqHz, u.maxFreqHz, nyquist, u.binCount);
-    float liveDBNext = sampleLogSpectrumBin(specTex, 0u, min(1.0f, uv.x + pxX), u.minFreqHz, u.maxFreqHz, nyquist, u.binCount);
+    float liveDB = sampleLogSpectrumEnvelope(specTex, 0u, uv.x, pxX, u.minFreqHz, u.maxFreqHz, nyquist, u.binCount);
+    float liveDBNext = sampleLogSpectrumEnvelope(specTex, 0u, min(1.0f, uv.x + pxX), pxX, u.minFreqHz, u.maxFreqHz, nyquist, u.binCount);
 
     float yCurve = clamp((liveDB - u.minDB) / dbSpan, 0.0f, 1.0f);
     float yNext  = clamp((liveDBNext - u.minDB) / dbSpan, 0.0f, 1.0f);
@@ -187,7 +210,7 @@ fragment float4 fs_spectrum(
     col = mix(col, u.crestColor.rgb, crestMask * u.crestColor.a);
 
     if (u.showPeakHold != 0) {
-        float pkDB = sampleLogSpectrumBin(specTex, 1u, uv.x, u.minFreqHz, u.maxFreqHz, nyquist, u.binCount);
+        float pkDB = sampleLogSpectrumEnvelope(specTex, 1u, uv.x, pxX, u.minFreqHz, u.maxFreqHz, nyquist, u.binCount);
         float yPeak = clamp((pkDB - u.minDB) / dbSpan, 0.0f, 1.0f);
         float pkDistPx = abs(uv.y - yPeak) / pxY;
         float pkMask = smoothstep(1.6f, 0.3f, pkDistPx);
@@ -230,20 +253,18 @@ fragment float4 fs_spectrogram(
 ) {
     float freq01;
     float age01;
+    float duFreq;
     if (u.orientation == 0) {
         age01  = 1.0f - in.uv.x;
         freq01 = in.uv.y;
+        duFreq = 1.0f / max(64.0f, u.viewportSize.y);
     } else {
         freq01 = in.uv.x;
         age01  = 1.0f - in.uv.y;
+        duFreq = 1.0f / max(64.0f, u.viewportSize.x);
     }
 
     float nyquist = 0.5f * max(8000.0f, u.sampleRate);
-    float freq = u.minFreqHz * pow(max(1.001f, u.maxFreqHz / u.minFreqHz), clamp(freq01, 0.0f, 1.0f));
-    float fBin = clamp((freq / nyquist) * float(u.binCount - 1), 0.0f, float(u.binCount - 1));
-    int b0 = int(floor(fBin));
-    int b1 = min(u.binCount - 1, b0 + 1);
-    float fb = fBin - float(b0);
 
     int H = max(2, u.historyRows);
     float rowOffset = age01 * float(H - 1);
@@ -254,11 +275,9 @@ fragment float4 fs_spectrogram(
     int row0 = (u.writeRow - rAge0 + H * 2) % H;
     int row1 = (u.writeRow - rAge1 + H * 2) % H;
 
-    float d00 = gramTex.read(uint2(uint(b0), uint(row0))).r;
-    float d10 = gramTex.read(uint2(uint(b1), uint(row0))).r;
-    float d01 = gramTex.read(uint2(uint(b0), uint(row1))).r;
-    float d11 = gramTex.read(uint2(uint(b1), uint(row1))).r;
-    float db = mix(mix(d00, d10, fb), mix(d01, d11, fb), fr);
+    float d0 = sampleLogSpectrumEnvelope(gramTex, uint(row0), freq01, duFreq, u.minFreqHz, u.maxFreqHz, nyquist, u.binCount);
+    float d1 = sampleLogSpectrumEnvelope(gramTex, uint(row1), freq01, duFreq, u.minFreqHz, u.maxFreqHz, nyquist, u.binCount);
+    float db = mix(d0, d1, fr);
 
     float norm = clamp((db - u.minDB) / max(1.0f, u.maxDB - u.minDB), 0.0f, 1.0f);
     float shaped = pow(norm, 0.85f);

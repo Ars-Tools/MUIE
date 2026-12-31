@@ -377,4 +377,98 @@ struct VisualizerTests {
         let vuBytes = try #require(CFDataGetBytePtr(vuData))
         #expect(vuBytes[0] == 0 && vuBytes[1] == 255 && vuBytes[2] == 0)
     }
+
+    @Test("AudioTap DC calibration, NaN resilience, multi-consumer isolation, ProMotion dt invariance, and 4096-FFT dynamic texture")
+    func dcCalibrationMultiConsumerProMotionAndDynamicFFTWidth() throws {
+        // 1. DC calibration: +0.5 constant level -> -6.02 dBFS (not +0.0 dBFS +6 dB error)
+        let dcTap = AudioTap(capacityPowerOfTwo: 8_192, fftSize: 2_048)
+        let dcSamples = [Float](repeating: 0.5, count: 2_048)
+        dcSamples.withUnsafeBufferPointer { dcTap.pushMono($0.baseAddress!, count: $0.count) }
+        let (dcSpec, _) = dcTap.computeSpectrumDB(smoothing: 0.0)
+        #expect(abs(dcSpec[0] - (-6.0206)) < 0.25)
+
+        // 2. Non-finite sample sanitization (NaN / Inf never poison waveform or spectrum)
+        let nanTap = AudioTap(capacityPowerOfTwo: 8_192, fftSize: 1_024)
+        var poisoned = [Float](repeating: 0.0, count: 1_024)
+        poisoned[10] = .nan
+        poisoned[11] = .infinity
+        poisoned[12] = -.infinity
+        poisoned.withUnsafeBufferPointer { nanTap.pushMono($0.baseAddress!, count: $0.count) }
+        let safeWave = nanTap.copyWaveform(count: 128, trigger: .freeRun)
+        #expect(safeWave.allSatisfy { $0.isFinite })
+        let (safeLive, safePeak) = nanTap.computeSpectrumDB(smoothing: 0.5)
+        #expect(safeLive.allSatisfy { $0.isFinite } && safePeak.allSatisfy { $0.isFinite })
+
+        // 3. Multi-consumer isolation + 60 Hz vs 120 Hz ProMotion time-step invariance + idle quiescence
+        let sr = 48_000.0
+        let sharedTap = AudioTap(capacityPowerOfTwo: 16_384, fftSize: 2_048)
+        let burst = (0..<2_048).map { Float(0.8 * sin(2.0 * .pi * 1_000.0 * Double($0) / sr)) }
+        burst.withUnsafeBufferPointer { sharedTap.pushMono($0.baseAddress!, count: $0.count) }
+
+        let consumer60 = sharedTap.makeAnalyzer()
+        let consumer120 = sharedTap.makeAnalyzer()
+        let ballistics = SpectrumBallistics(attackSeconds: 0.02, releaseSeconds: 0.15, peakHoldSeconds: 0.20, peakFallDBPerSecond: 30.0)
+
+        // Initial active frame on both 60 Hz and 120 Hz consumers
+        #expect(consumer60.step(from: sharedTap, dt: 0.0, ballistics: ballistics))
+        #expect(consumer120.step(from: sharedTap, dt: 0.0, ballistics: ballistics))
+
+        // Push silence and advance 0.50 s on both 60 Hz (30 steps) and 120 Hz (60 steps)
+        let silence = [Float](repeating: 0.0, count: 2_048)
+        silence.withUnsafeBufferPointer { sharedTap.pushMono($0.baseAddress!, count: $0.count) }
+        for _ in 0..<30 {
+            _ = consumer60.step(from: sharedTap, dt: 1.0 / 60.0, ballistics: ballistics)
+        }
+        for _ in 0..<60 {
+            _ = consumer120.step(from: sharedTap, dt: 1.0 / 120.0, ballistics: ballistics)
+        }
+        #expect(abs(consumer60.liveDB[43] - consumer120.liveDB[43]) < 0.6)
+        #expect(abs(consumer60.peakDB[43] - consumer120.peakDB[43]) < 0.6)
+
+        // Advance until completely settled at floor -> step() returns false (idle quiescence)
+        for _ in 0..<240 {
+            _ = consumer60.step(from: sharedTap, dt: 1.0 / 60.0, ballistics: ballistics)
+        }
+        #expect(consumer60.isSettledAtFloor)
+        #expect(!consumer60.step(from: sharedTap, dt: 1.0 / 60.0, ballistics: ballistics))
+
+        // 4. Dynamic 4096-FFT texture resize & high-frequency (14 kHz) max-envelope visibility in narrow viewport
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let specRenderer = try #require(MetalVisualizerRenderer(mode: .spectrum, device: device, tap: nil))
+        #expect(specRenderer.currentDataTextureWidth == 1_024)
+
+        let hiTap = AudioTap(capacityPowerOfTwo: 16_384, fftSize: 4_096)
+        let hiTone = (0..<4_096).map { Float(0.85 * sin(2.0 * .pi * 14_000.0 * Double($0) / sr)) }
+        hiTone.withUnsafeBufferPointer { hiTap.pushMono($0.baseAddress!, count: $0.count) }
+
+        specRenderer.tap = hiTap
+        specRenderer.sampleRate = sr
+        specRenderer.showGrid = false
+        specRenderer.bgColor = SIMD4<Float>(0, 0, 0, 1)
+        specRenderer.traceColor = SIMD4<Float>(1, 0, 0, 1)
+        specRenderer.fillTopColor = SIMD4<Float>(1, 0, 0, 1)
+        specRenderer.fillBottomColor = SIMD4<Float>(1, 0, 0, 1)
+        specRenderer.peakHoldColor = SIMD4<Float>(1, 0, 0, 1)
+
+        let width = 180
+        let height = 120
+        let img = try #require(specRenderer.renderOffscreenCGImage(width: width, height: height))
+        #expect(specRenderer.currentDataTextureWidth == 2_048)
+
+        let cfData = try #require(img.dataProvider?.data)
+        let bytes = try #require(CFDataGetBytePtr(cfData))
+        let targetU = log(14_000.0 / 20.0) / log(20_000.0 / 20.0)
+        let targetX = Int(round(targetU * Double(width - 1)))
+        // Near 14 kHz at -1.4 dBFS (top ~2% of -90...0 dB), check upper-quarter row (y = 20) within ±2 px
+        var foundPeakColumn = false
+        for dx in -2...2 {
+            let x = min(width - 1, max(0, targetX + dx))
+            let idx = 20 * img.bytesPerRow + x * 4
+            if bytes[idx + 2] > 120 {
+                foundPeakColumn = true
+                break
+            }
+        }
+        #expect(foundPeakColumn, "14 kHz narrowband harmonic must remain visible via GPU log-bin max pooling")
+    }
 }

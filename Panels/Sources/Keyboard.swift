@@ -413,6 +413,9 @@ public struct Keyboard: View {
                 CabinetCheekblock(width: cheekWidth)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Piano Keyboard")
+        .accessibilityValue("\(midiRange.count) keys")
     }
 }
 
@@ -588,7 +591,7 @@ public struct KeyCurveEditor: View {
                             if isSelected {
                                 barColor = s.highlightBright
                             } else if isDown || energyGlow > 0.08 {
-                                barColor = Color(red: 1.0, green: 0.84, blue: 0.42)
+                                barColor = s.tertiaryAccent
                             } else {
                                 let baseOpacity = inHighlight ? (slot.isBlack ? 0.52 : 0.76) : 0.22
                                 barColor = accentColor.opacity(baseOpacity)
@@ -677,5 +680,8 @@ public struct KeyCurveEditor: View {
                 CabinetCheekblock(width: cheekWidth)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(hudTitle.isEmpty ? "Key Curve Editor" : hudTitle)
+        .accessibilityValue(hudSummary)
     }
 }

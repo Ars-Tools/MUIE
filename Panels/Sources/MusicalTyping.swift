@@ -8,7 +8,7 @@ import SwiftUI
 /// Reusable QWERTY musical typing state machine mapping computer keys (`A..;`) to chromatic MIDI notes,
 /// `Z`/`X` to octave shifts, and optional Spacebar to sustain pedal.
 ///
-/// Tracks each held physical character key's originally triggered MIDI note so changing octaves mid-hold
+/// Tracks each held physical key's originally triggered MIDI note so changing octaves or modifiers mid-hold
 /// never leaves stuck notes.
 public struct QWERTYKeyboardMapper: Sendable, Equatable {
     public static let defaultSemitoneMap: [Character: Int] = [
@@ -16,6 +16,11 @@ public struct QWERTYKeyboardMapper: Sendable, Equatable {
         "f": 5, "t": 6, "g": 7, "y": 8, "h": 9,
         "u": 10, "j": 11, "k": 12, "o": 13, "l": 14,
         "p": 15, ";": 16,
+    ]
+
+    /// Common US-ANSI shifted punctuation pairs back to their unshifted musical key character.
+    private static let shiftedPunctuationFallback: [Character: Character] = [
+        ":": ";",
     ]
 
     public static let pitchClassNames = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]
@@ -26,6 +31,7 @@ public struct QWERTYKeyboardMapper: Sendable, Equatable {
     public var handlesSpacebarSustain: Bool
 
     private var activeNoteByKey: [Character: Int] = [:]
+    private var characterByKeyCode: [UInt16: Character] = [:]
     private var isSpacebarSustainHeld: Bool = false
 
     public var heldNotes: Set<Int> {
@@ -51,6 +57,7 @@ public struct QWERTYKeyboardMapper: Sendable, Equatable {
     /// Processes a computer key-down event, invoking `onNoteOn` or `onSustainChanged` if handled.
     public mutating func handleKeyDown(
         _ character: Character,
+        keyCode: UInt16? = nil,
         onNoteOn: (Int) -> Void,
         onSustainChanged: ((Bool) -> Void)? = nil
     ) -> Bool {
@@ -58,6 +65,7 @@ public struct QWERTYKeyboardMapper: Sendable, Equatable {
         if handlesSpacebarSustain && lower == " " {
             if !isSpacebarSustainHeld {
                 isSpacebarSustainHeld = true
+                if let keyCode { characterByKeyCode[keyCode] = " " }
                 onSustainChanged?(true)
             }
             return true
@@ -76,6 +84,9 @@ public struct QWERTYKeyboardMapper: Sendable, Equatable {
         }
         let midi = min(midiClampRange.upperBound, max(midiClampRange.lowerBound, baseMIDI + offset))
         activeNoteByKey[lower] = midi
+        if let keyCode {
+            characterByKeyCode[keyCode] = lower
+        }
         onNoteOn(midi)
         return true
     }
@@ -83,10 +94,22 @@ public struct QWERTYKeyboardMapper: Sendable, Equatable {
     /// Processes a computer key-up event, releasing only state actually initiated by `handleKeyDown`.
     public mutating func handleKeyUp(
         _ character: Character,
+        keyCode: UInt16? = nil,
         onNoteOff: (Int) -> Void,
         onSustainChanged: ((Bool) -> Void)? = nil
     ) -> Bool {
-        let lower = Character(character.lowercased())
+        let rawLower = Character(character.lowercased())
+        let lower: Character
+        if let keyCode, let mapped = characterByKeyCode.removeValue(forKey: keyCode) {
+            lower = mapped
+        } else if activeNoteByKey[rawLower] == nil,
+                  let unshifted = Self.shiftedPunctuationFallback[rawLower],
+                  activeNoteByKey[unshifted] != nil {
+            lower = unshifted
+        } else {
+            lower = rawLower
+        }
+
         if lower == " " {
             guard isSpacebarSustainHeld else { return false }
             isSpacebarSustainHeld = false
@@ -109,6 +132,7 @@ public struct QWERTYKeyboardMapper: Sendable, Equatable {
     ) {
         let uniqueNotes = Set(activeNoteByKey.values)
         activeNoteByKey.removeAll()
+        characterByKeyCode.removeAll()
         for midi in uniqueNotes {
             onNoteOff(midi)
         }
@@ -130,9 +154,9 @@ import AppKit
 /// Lowest-priority fallback responder spliced at the tail of an `NSWindow`'s responder chain
 /// (after `NSWindow` / `NSWindowController`, immediately before `nil` / `noResponder(for:)`).
 ///
-/// Because it sits at the end of the standard AppKit responder chain, menu shortcuts,
-/// `performKeyEquivalent(with:)`, focused `TextField` / `NSTextView` (`NSTextInputClient`) editors,
-/// and focused interactive controls all receive and consume events first without UI-mode flags.
+/// Tracks forwarded key-downs by physical hardware `NSEvent.keyCode` so releasing a key after
+/// pressing `Shift`/`Command`/`Option` (e.g. `Shift + ;` reporting `":"` on `keyUp`) always
+/// releases the exact originally triggered character.
 @MainActor
 final class FallbackMusicalKeyResponder: NSResponder {
     private static let nonMusicalModifiers: NSEvent.ModifierFlags = [
@@ -146,7 +170,22 @@ final class FallbackMusicalKeyResponder: NSResponder {
     var onReleaseAll: (() -> Void)?
     var onKeyDown: (Character) -> Bool = { _ in false }
     var onKeyUp: (Character) -> Bool = { _ in false }
-    private var forwardedDownKeys: Set<Character> = []
+    private var forwardedCharactersByKeyCode: [UInt16: [Character]] = [:]
+
+    var hasActiveForwardedKeys: Bool {
+        !forwardedCharactersByKeyCode.isEmpty
+    }
+
+    func releaseActiveKeysIfNeeded() {
+        guard hasActiveForwardedKeys else { return }
+        forwardedCharactersByKeyCode.removeAll()
+        onReleaseAll?()
+    }
+
+    static func isTextInputResponder(_ responder: NSResponder?, in window: NSWindow?) -> Bool {
+        guard let fr = responder, fr !== window else { return false }
+        return (fr is NSText) || (fr is any NSTextInputClient)
+    }
 
     func attachIfNeeded(to targetWindow: NSWindow) {
         if attachedWindow !== targetWindow {
@@ -159,7 +198,6 @@ final class FallbackMusicalKeyResponder: NSResponder {
         while let next = cursor.nextResponder {
             let id = ObjectIdentifier(next)
             if !visited.insert(id).inserted {
-                // Defensive guard against external responder-chain cycles.
                 return
             }
             if next === self {
@@ -177,6 +215,7 @@ final class FallbackMusicalKeyResponder: NSResponder {
 
     func detach() {
         guard let targetWindow = attachedWindow else {
+            forwardedCharactersByKeyCode.removeAll()
             nextResponder = nil
             return
         }
@@ -194,24 +233,24 @@ final class FallbackMusicalKeyResponder: NSResponder {
             }
             cursor = next
         }
-        forwardedDownKeys.removeAll()
+        forwardedCharactersByKeyCode.removeAll()
         nextResponder = nil
         attachedWindow = nil
     }
 
     override func keyDown(with event: NSEvent) {
-        guard event.modifierFlags.intersection(Self.nonMusicalModifiers).isEmpty else {
-            super.keyDown(with: event)
-            return
-        }
         let hostWindow = attachedWindow ?? event.window
-        if let fr = hostWindow?.firstResponder,
-           fr !== hostWindow,
-           (fr is NSText || fr is any NSTextInputClient) {
+        if Self.isTextInputResponder(hostWindow?.firstResponder, in: hostWindow) {
+            releaseActiveKeysIfNeeded()
             super.keyDown(with: event)
             return
         }
         if isInputSuspended() {
+            releaseActiveKeysIfNeeded()
+            super.keyDown(with: event)
+            return
+        }
+        guard event.modifierFlags.intersection(Self.nonMusicalModifiers).isEmpty else {
             super.keyDown(with: event)
             return
         }
@@ -223,31 +262,49 @@ final class FallbackMusicalKeyResponder: NSResponder {
             return
         }
         if onKeyDown(ch) {
-            forwardedDownKeys.insert(Character(ch.lowercased()))
+            let norm = Character(ch.lowercased())
+            var list = forwardedCharactersByKeyCode[event.keyCode] ?? []
+            if !list.contains(norm) {
+                list.append(norm)
+                forwardedCharactersByKeyCode[event.keyCode] = list
+            }
             return
         }
         super.keyDown(with: event)
     }
 
     override func keyUp(with event: NSEvent) {
-        guard let ch = Self.primaryCharacter(from: event) else {
+        let rawCh = Self.primaryCharacter(from: event)
+        let norm = rawCh.map { Character($0.lowercased()) }
+
+        if var list = forwardedCharactersByKeyCode[event.keyCode], !list.isEmpty {
+            let resolved: Character
+            if let norm, let idx = list.firstIndex(of: norm) {
+                resolved = list.remove(at: idx)
+            } else {
+                resolved = list.removeFirst()
+            }
+            if list.isEmpty {
+                forwardedCharactersByKeyCode.removeValue(forKey: event.keyCode)
+            } else {
+                forwardedCharactersByKeyCode[event.keyCode] = list
+            }
+            _ = onKeyUp(resolved)
+            return
+        }
+
+        guard let ch = rawCh else {
             super.keyUp(with: event)
             return
         }
-        let norm = Character(ch.lowercased())
-        let wasForwardedDown = forwardedDownKeys.remove(norm) != nil
-        if !wasForwardedDown {
-            guard event.modifierFlags.intersection(Self.nonMusicalModifiers).isEmpty else {
-                super.keyUp(with: event)
-                return
-            }
-            let hostWindow = attachedWindow ?? event.window
-            if let fr = hostWindow?.firstResponder,
-               fr !== hostWindow,
-               (fr is NSText || fr is any NSTextInputClient) {
-                super.keyUp(with: event)
-                return
-            }
+        guard event.modifierFlags.intersection(Self.nonMusicalModifiers).isEmpty else {
+            super.keyUp(with: event)
+            return
+        }
+        let hostWindow = attachedWindow ?? event.window
+        if Self.isTextInputResponder(hostWindow?.firstResponder, in: hostWindow) {
+            super.keyUp(with: event)
+            return
         }
         if onKeyUp(ch) {
             return
@@ -267,6 +324,7 @@ final class FallbackMusicalKeyResponder: NSResponder {
 final class MusicalKeyAnchorNSView: NSView {
     let responder = FallbackMusicalKeyResponder()
     private weak var observedWindow: NSWindow?
+    private var firstResponderObservation: NSKeyValueObservation?
 
     override var acceptsFirstResponder: Bool { false }
     override var canBecomeKeyView: Bool { false }
@@ -300,13 +358,30 @@ final class MusicalKeyAnchorNSView: NSView {
             return
         }
         responder.attachIfNeeded(to: win)
+        checkFocusSuspension(in: win)
         Task { @MainActor [weak self, weak win] in
             guard let self, let win, self.window === win else { return }
             self.responder.attachIfNeeded(to: win)
+            self.checkFocusSuspension(in: win)
         }
         guard observedWindow !== win else { return }
         removeWindowObservers()
         observedWindow = win
+
+        firstResponderObservation = win.observe(\.firstResponder, options: [.new]) { [weak self, weak win] _, _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    guard let self, let win else { return }
+                    self.checkFocusSuspension(in: win)
+                }
+            } else {
+                Task { @MainActor [weak self, weak win] in
+                    guard let self, let win else { return }
+                    self.checkFocusSuspension(in: win)
+                }
+            }
+        }
+
         let nc = NotificationCenter.default
         nc.addObserver(
             self,
@@ -320,6 +395,20 @@ final class MusicalKeyAnchorNSView: NSView {
             name: NSWindow.didResignKeyNotification,
             object: win
         )
+        nc.addObserver(
+            self,
+            selector: #selector(handleWindowDidUpdate(_:)),
+            name: NSWindow.didUpdateNotification,
+            object: win
+        )
+    }
+
+    private func checkFocusSuspension(in win: NSWindow) {
+        if FallbackMusicalKeyResponder.isTextInputResponder(win.firstResponder, in: win)
+            || responder.isInputSuspended()
+        {
+            responder.releaseActiveKeysIfNeeded()
+        }
     }
 
     func teardown() {
@@ -338,11 +427,19 @@ final class MusicalKeyAnchorNSView: NSView {
         responder.detach()
     }
 
+    @objc private func handleWindowDidUpdate(_ notification: Notification) {
+        guard let currentWin = window else { return }
+        checkFocusSuspension(in: currentWin)
+    }
+
     private func removeWindowObservers() {
+        firstResponderObservation?.invalidate()
+        firstResponderObservation = nil
         guard let observedWindow else { return }
         let nc = NotificationCenter.default
         nc.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: observedWindow)
         nc.removeObserver(self, name: NSWindow.didResignKeyNotification, object: observedWindow)
+        nc.removeObserver(self, name: NSWindow.didUpdateNotification, object: observedWindow)
         self.observedWindow = nil
     }
 }
@@ -377,11 +474,89 @@ private struct MusicalKeyResponderAnchor: NSViewRepresentable {
         nsView.responder.onKeyUp = onKeyUp
     }
 }
+#else
+private struct NonMacMusicalKeyModifier: ViewModifier {
+    var isInputSuspended: () -> Bool
+    var onEscape: (() -> Bool)?
+    var onReleaseAll: (() -> Void)?
+    var onKeyDown: (Character) -> Bool
+    var onKeyUp: (Character) -> Bool
+
+    @FocusState private var isFocused: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var heldCharacters: Set<Character> = []
+
+    private func releaseHeldIfNeeded() {
+        if !heldCharacters.isEmpty {
+            heldCharacters.removeAll()
+        }
+        onReleaseAll?()
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .focusable()
+            .focusEffectDisabled()
+            .focused($isFocused)
+            .onChange(of: isFocused) { _, focused in
+                if !focused {
+                    releaseHeldIfNeeded()
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active {
+                    releaseHeldIfNeeded()
+                }
+            }
+            .onDisappear {
+                releaseHeldIfNeeded()
+            }
+            .onKeyPress(phases: [.down, .up]) { keyPress in
+                switch keyPress.phase {
+                case .up:
+                    guard let ch = keyPress.characters.first else { return .ignored }
+                    let norm = Character(ch.lowercased())
+                    let resolved: Character
+                    if heldCharacters.remove(norm) != nil {
+                        resolved = norm
+                    } else if norm == ":", heldCharacters.remove(";") != nil {
+                        resolved = ";"
+                    } else {
+                        resolved = norm
+                    }
+                    return onKeyUp(resolved) ? .handled : .ignored
+
+                case .down:
+                    if isInputSuspended() {
+                        if !heldCharacters.isEmpty {
+                            releaseHeldIfNeeded()
+                        }
+                        return .ignored
+                    }
+                    guard keyPress.modifiers.intersection([.command, .control, .option]).isEmpty else {
+                        return .ignored
+                    }
+                    if keyPress.key == .escape, let onEscape, onEscape() {
+                        return .handled
+                    }
+                    guard let ch = keyPress.characters.first else { return .ignored }
+                    if onKeyDown(ch) {
+                        heldCharacters.insert(Character(ch.lowercased()))
+                        return .handled
+                    }
+                    return .ignored
+
+                default:
+                    return .ignored
+                }
+            }
+    }
+}
 #endif
 
 extension View {
     /// Attaches vanilla computer-keyboard musical typing handlers (`onKeyDown` / `onKeyUp`,
-    /// optional `onEscape`, and optional `onReleaseAll` cleanup when key-window focus is lost).
+    /// optional `onEscape`, and optional `onReleaseAll` cleanup when key-window or scene focus is lost).
     ///
     /// On macOS, splices a non-interactive fallback `NSResponder` at the tail of the hosting
     /// `NSWindow`'s responder chain so menu shortcuts, key equivalents, and focused `TextField` /
@@ -407,27 +582,15 @@ extension View {
             .accessibilityHidden(true)
         }
         #else
-        self
-            .focusable()
-            .focusEffectDisabled()
-            .onKeyPress(phases: [.down, .up]) { keyPress in
-                guard keyPress.modifiers.intersection([.command, .control, .option]).isEmpty else {
-                    return .ignored
-                }
-                if keyPress.phase == .down, keyPress.key == .escape, let onEscape, onEscape() {
-                    return .handled
-                }
-                if keyPress.phase == .down && isInputSuspended() {
-                    return .ignored
-                }
-                guard let ch = keyPress.characters.first else { return .ignored }
-                if keyPress.phase == .down {
-                    return onKeyDown(ch) ? .handled : .ignored
-                } else if keyPress.phase == .up {
-                    return onKeyUp(ch) ? .handled : .ignored
-                }
-                return .ignored
-            }
+        self.modifier(
+            NonMacMusicalKeyModifier(
+                isInputSuspended: isInputSuspended,
+                onEscape: onEscape,
+                onReleaseAll: onReleaseAll,
+                onKeyDown: onKeyDown,
+                onKeyUp: onKeyUp
+            )
+        )
         #endif
     }
 }

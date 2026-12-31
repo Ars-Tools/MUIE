@@ -40,7 +40,7 @@ public struct Panel<Content: View>: View {
                         .frame(width: 5, height: 5)
                         .shadow(color: dotColor.opacity(0.75), radius: 3)
 
-                    Text(title.uppercased())
+                    Text(title.asciiUppercased)
                         .font(.system(size: 9.5, weight: .bold, design: s.headerFontDesign))
                         .tracking(1.3)
                         .foregroundStyle(s.primaryAccent)
@@ -246,6 +246,12 @@ public struct XYPad: View {
             .overlay(
                 RoundedRectangle(cornerRadius: s.controlCornerRadius + 1)
                     .strokeBorder(s.borderHairline, lineWidth: 0.8)
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("XY Pad")
+            .accessibilityValue(
+                nodes.map { "\($0.label): \(String(format: "%.2f, %.2f", $0.x, $0.y))" }
+                    .joined(separator: "; ")
             )
         }
     }
@@ -560,6 +566,9 @@ public struct BodePlotView: View {
                 RoundedRectangle(cornerRadius: s.controlCornerRadius + 1)
                     .strokeBorder(s.borderHairline, lineWidth: 0.8)
             )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Frequency Response")
+            .accessibilityValue(isBypassed ? "Bypassed" : "\(handles.filter(\.isEnabled).count) active bands")
         }
     }
 }

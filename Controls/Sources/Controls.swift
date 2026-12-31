@@ -1,12 +1,140 @@
 //
 //  Controls.swift
-//  MUIE.Controls — Reusable Themeable Synth / VST / AUv3 Hardware Controls
+//  MUIE.Controls — Reusable Themeable Synth / VST / AUv3 Rotary Knob, Fader & Focus/Hit Helpers
 //
 
 import Style
 import SwiftUI
 
+// MARK: - Accessible Focus Ring & Platform Touch-Target Helpers
+
+private struct InstrumentFocusRingModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let accent: Color?
+
+    @FocusState private var isFocused: Bool
+    @Environment(\.instrumentTheme) private var theme
+
+    func body(content: Content) -> some View {
+        let ringColor = accent ?? theme.surface.highlightBright
+        content
+            .focused($isFocused)
+            .focusEffectDisabled()
+            .overlay {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: cornerRadius + 1.5, style: .continuous)
+                        .strokeBorder(ringColor, lineWidth: 1.5)
+                        .padding(-1.5)
+                }
+            }
+    }
+}
+
+public extension View {
+    /// Replaces the default system focus halo with a high-contrast theme-accent focus outline
+    /// meeting Apple HIG, Material Design 3, and Fluent 2 keyboard-navigation contrast rules.
+    func instrumentFocusRing(cornerRadius: CGFloat = 5, accent: Color? = nil) -> some View {
+        modifier(InstrumentFocusRingModifier(cornerRadius: cornerRadius, accent: accent))
+    }
+
+    /// Expands interactive hit-test bounds on iOS/iPadOS so compact hardware controls meet
+    /// the 44×44 pt minimum touch-target guideline without altering visual layout geometry.
+    @ViewBuilder
+    func touchHitSlop(horizontal: CGFloat = 0, vertical: CGFloat = 10) -> some View {
+        #if os(iOS)
+        self.contentShape(
+            Rectangle().inset(
+                by: -max(horizontal, vertical)
+            )
+        )
+        #else
+        self.contentShape(Rectangle())
+        #endif
+    }
+}
+
 // MARK: - Precision Non-Clipping Rotary Knob
+
+/// Pure polar-angle mapping for `Knob`'s 270° clockwise sweep arc (7:30 min -> 12:00 mid -> 4:30 max).
+public enum KnobRotaryMath: Sendable {
+    /// Start angle in SwiftUI/Canvas screen degrees (`0°` = 3 o'clock, `+90°` = 6 o'clock) for normalized `0.0` (7:30).
+    public static let startAngleDegrees: Double = 135.0
+    /// Clockwise sweep angle in degrees from `0.0` (7:30) through 12 o'clock (`270°`) to `1.0` (4:30 / `405°`).
+    public static let sweepAngleDegrees: Double = 270.0
+    /// End angle in screen degrees (`405°` ≡ `45°`, 4:30) for normalized `1.0`.
+    public static let endAngleDegrees: Double = startAngleDegrees + sweepAngleDegrees
+    /// Default dead-zone radius in points around the dial center below which angular updates are ignored.
+    public static let defaultCenterDeadZoneRadius: Double = 4.0
+
+    /// Returns the screen-space angle in degrees (`135°...405°`) for a normalized value in `[0.0, 1.0]`.
+    public static func angleDegrees(forNormalized normalized: Double) -> Double {
+        guard !normalized.isNaN else { return startAngleDegrees }
+        let clamped = min(1.0, max(0.0, normalized))
+        return startAngleDegrees + sweepAngleDegrees * clamped
+    }
+
+    /// Maps a pointer position relative to `center` along `Knob`'s 270° clockwise sweep arc to `[0.0, 1.0]`.
+    ///
+    /// - Parameters:
+    ///   - point: Pointer position in the dial's local coordinate space (`+x` right, `+y` down).
+    ///   - center: Dial center in the same coordinate space.
+    ///   - previousNormalized: Prior normalized value in `[0.0, 1.0]` used to preserve value inside the
+    ///     center dead-zone and prevent 6 o'clock wraparound jumps during continuous drags.
+    ///   - centerDeadZoneRadius: Radius in points around `center` inside which `previousNormalized` is preserved.
+    ///   - enforceAntiWraparound: When `true` (default), crossing the bottom 6 o'clock dead-zone clamps smoothly
+    ///     to `0.0` or `1.0` instead of teleporting between endpoints. Pass `false` on the initial arc engagement.
+    public static func normalizedValue(
+        for point: CGPoint,
+        center: CGPoint,
+        previousNormalized: Double,
+        centerDeadZoneRadius: Double = defaultCenterDeadZoneRadius,
+        enforceAntiWraparound: Bool = true
+    ) -> Double {
+        let safePrev = previousNormalized.isNaN ? 0.0 : previousNormalized
+        let clampedPrev = min(1.0, max(0.0, safePrev))
+        let dx = Double(point.x - center.x)
+        let dy = Double(point.y - center.y)
+        let distance = hypot(dx, dy)
+
+        if distance < max(0.0, centerDeadZoneRadius) {
+            return clampedPrev
+        }
+
+        let rawDeg = atan2(dy, dx) * (180.0 / .pi)
+        var cwFromStart = (rawDeg - startAngleDegrees).truncatingRemainder(dividingBy: 360.0)
+        if cwFromStart < 0.0 {
+            cwFromStart += 360.0
+        }
+        if cwFromStart >= 360.0 - 1.0e-9 {
+            cwFromStart = 0.0
+        }
+
+        let deadZoneMidpoint = sweepAngleDegrees + (360.0 - sweepAngleDegrees) * 0.5
+
+        if cwFromStart > sweepAngleDegrees + 1.0e-9 {
+            if enforceAntiWraparound {
+                if clampedPrev > 0.5 { return 1.0 }
+                if clampedPrev < 0.5 { return 0.0 }
+            }
+            return cwFromStart < deadZoneMidpoint ? 1.0 : 0.0
+        }
+
+        let candidate = min(1.0, max(0.0, cwFromStart / sweepAngleDegrees))
+
+        if enforceAntiWraparound {
+            // Shortest circular path crosses the bottom 6 o'clock gap iff active-arc angular separation > 180°.
+            let wrapThreshold = 180.0 / sweepAngleDegrees
+            if clampedPrev > 0.5 && (clampedPrev - candidate) > wrapThreshold {
+                return 1.0
+            }
+            if clampedPrev < 0.5 && (candidate - clampedPrev) > wrapThreshold {
+                return 0.0
+            }
+        }
+
+        return candidate
+    }
+}
 
 public struct Knob: View {
     public let label: String
@@ -21,7 +149,9 @@ public struct Knob: View {
     public var onEndEdit: (() -> Void)?
 
     @Environment(\.instrumentTheme) private var theme
-    @State private var dragStartNorm: Double?
+    @State private var isDragging = false
+    @State private var hasEngagedArc = false
+    @State private var trackedNormalized: Double = 0.0
 
     public init(
         label: String,
@@ -84,7 +214,7 @@ public struct Knob: View {
     ) {
         self.label = label ?? slot.displayName
         self._value = slot.binding()
-        self.mapping = .linear(slot.range)
+        self.mapping = slot.mapping
         self.defaultValue = slot.defaultValue
         self.valueString = slot.formattedString()
         self.accent = accent
@@ -111,6 +241,9 @@ public struct Knob: View {
         let isBipolarZero = (bounds.lowerBound < 0.0 && bounds.upperBound > 0.0 && abs(defaultValue) < 1.0e-6)
         let zeroNorm = mapping.toNormalized(0.0)
 
+        let canvasSize = size + 12
+        let dialCenter = CGPoint(x: canvasSize * 0.5, y: canvasSize * 0.5)
+
         VStack(spacing: 3) {
             Text(label)
                 .font(.system(size: 8.5, weight: .bold, design: s.labelFontDesign))
@@ -125,10 +258,10 @@ public struct Knob: View {
                 let radius = size * 0.40
                 let arcRadius = radius + 3.4
 
-                let startDeg = 135.0
-                let sweepDeg = 270.0
-                let endDeg = startDeg + sweepDeg * normalized
-                let zeroDeg = startDeg + sweepDeg * zeroNorm
+                let startDeg = KnobRotaryMath.startAngleDegrees
+                let sweepDeg = KnobRotaryMath.sweepAngleDegrees
+                let endDeg = KnobRotaryMath.angleDegrees(forNormalized: normalized)
+                let zeroDeg = KnobRotaryMath.angleDegrees(forNormalized: zeroNorm)
 
                 var track = Path()
                 track.addArc(
@@ -194,29 +327,45 @@ public struct Knob: View {
                 pointer.addLine(to: p1)
                 context.stroke(pointer, with: .color(s.knobPointer), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
             }
-            .frame(width: size + 12, height: size + 12)
+            .frame(width: canvasSize, height: canvasSize)
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { gesture in
-                        if dragStartNorm == nil {
-                            dragStartNorm = normalized
-                            onBeginEdit?()
-                        }
-                        guard let startU = dragStartNorm else { return }
-                        let deltaNorm = Double(-gesture.translation.height / 130.0)
-                        value = mapping.fromNormalized(startU + deltaNorm)
-                    }
-                    .onEnded { _ in
-                        dragStartNorm = nil
-                        onEndEdit?()
-                    }
-            )
             .onTapGesture(count: 2) {
                 onBeginEdit?()
-                value = defaultValue
+                value = min(bounds.upperBound, max(bounds.lowerBound, defaultValue))
                 onEndEdit?()
             }
+            .gesture(
+                DragGesture(minimumDistance: 2.5, coordinateSpace: .local)
+                    .onChanged { gesture in
+                        if !isDragging {
+                            isDragging = true
+                            hasEngagedArc = false
+                            trackedNormalized = normalized
+                            onBeginEdit?()
+                        }
+                        let dx = Double(gesture.location.x - dialCenter.x)
+                        let dy = Double(gesture.location.y - dialCenter.y)
+                        guard hypot(dx, dy) >= KnobRotaryMath.defaultCenterDeadZoneRadius else {
+                            return
+                        }
+                        let nextNorm = KnobRotaryMath.normalizedValue(
+                            for: gesture.location,
+                            center: dialCenter,
+                            previousNormalized: trackedNormalized,
+                            enforceAntiWraparound: hasEngagedArc
+                        )
+                        hasEngagedArc = true
+                        trackedNormalized = nextNorm
+                        value = mapping.fromNormalized(nextNorm)
+                    }
+                    .onEnded { _ in
+                        if isDragging {
+                            isDragging = false
+                            hasEngagedArc = false
+                            onEndEdit?()
+                        }
+                    }
+            )
 
             Text(valueString)
                 .font(.system(size: 9.5, weight: .semibold, design: s.readoutFontDesign))
@@ -225,6 +374,15 @@ public struct Knob: View {
                 .fixedSize(horizontal: true, vertical: false)
         }
         .frame(minWidth: size + 16)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label.isEmpty ? "Knob" : label)
+        .accessibilityValue(valueString)
+        .accessibilityAdjustableAction { direction in
+            onBeginEdit?()
+            let delta = (direction == .increment) ? 0.05 : -0.05
+            value = mapping.fromNormalized(min(1.0, max(0.0, normalized + delta)))
+            onEndEdit?()
+        }
     }
 }
 
@@ -233,7 +391,8 @@ public struct Knob: View {
 public struct Slider: View {
     public let title: String
     @Binding public var value: Double
-    public let range: ClosedRange<Double>
+    public let mapping: ValueMapping
+    public var range: ClosedRange<Double> { mapping.bounds }
     public let defaultValue: Double
     public let valueText: String
     public var accent: Color?
@@ -255,12 +414,37 @@ public struct Slider: View {
         onBeginEdit: (() -> Void)? = nil,
         onEndEdit: (() -> Void)? = nil
     ) {
+        self.init(
+            title: title,
+            value: value,
+            mapping: .linear(range),
+            defaultValue: defaultValue,
+            valueText: valueText,
+            accent: accent,
+            accentRole: accentRole,
+            onBeginEdit: onBeginEdit,
+            onEndEdit: onEndEdit
+        )
+    }
+
+    public init(
+        title: String,
+        value: Binding<Double>,
+        mapping: ValueMapping,
+        defaultValue: Double? = nil,
+        valueText: String,
+        accent: Color? = nil,
+        accentRole: AccentRole = .primary,
+        onBeginEdit: (() -> Void)? = nil,
+        onEndEdit: (() -> Void)? = nil
+    ) {
+        let bounds = mapping.bounds
         self.title = title
         self._value = value
-        self.range = range
+        self.mapping = mapping
         if let defaultValue {
             self.defaultValue = defaultValue
-        } else if range.lowerBound < 0.0 && range.upperBound > 0.0 {
+        } else if bounds.lowerBound < 0.0 && bounds.upperBound > 0.0 {
             self.defaultValue = 0.0
         } else {
             self.defaultValue = value.wrappedValue
@@ -285,7 +469,7 @@ public struct Slider: View {
         self.init(
             title: "",
             value: value,
-            range: range,
+            mapping: .linear(range),
             defaultValue: defaultValue,
             valueText: "",
             accent: accent,
@@ -306,7 +490,7 @@ public struct Slider: View {
     ) {
         self.title = title ?? slot.displayName
         self._value = slot.binding()
-        self.range = slot.range
+        self.mapping = slot.mapping
         self.defaultValue = slot.defaultValue
         self.valueText = slot.formattedString()
         self.accent = accent
@@ -322,19 +506,18 @@ public struct Slider: View {
     }
 
     private var normalized: Double {
-        let span = max(1.0e-12, range.upperBound - range.lowerBound)
-        return min(1.0, max(0.0, (value - range.lowerBound) / span))
+        mapping.toNormalized(value)
     }
 
     private var zeroNormalized: Double {
-        let span = max(1.0e-12, range.upperBound - range.lowerBound)
-        return min(1.0, max(0.0, (0.0 - range.lowerBound) / span))
+        mapping.toNormalized(0.0)
     }
 
     public var body: some View {
         let s = theme.surface
         let tintColor = accent ?? s.color(for: accentRole)
-        let isBipolarZero = (range.lowerBound < 0.0 && range.upperBound > 0.0 && abs(defaultValue) < 1.0e-6)
+        let bounds = mapping.bounds
+        let isBipolarZero = (bounds.lowerBound < 0.0 && bounds.upperBound > 0.0 && abs(defaultValue) < 1.0e-6)
         let showsHeader = !title.isEmpty || !valueText.isEmpty
 
         VStack(alignment: .leading, spacing: showsHeader ? 3 : 0) {
@@ -413,9 +596,14 @@ public struct Slider: View {
                     notch.addLine(to: CGPoint(x: thumbCenterX, y: capRect.maxY - 2.2))
                     context.stroke(notch, with: .color(Color.black.opacity(0.65)), lineWidth: 1.1)
                 }
-                .contentShape(Rectangle())
+                .touchHitSlop(vertical: 14)
+                .onTapGesture(count: 2) {
+                    onBeginEdit?()
+                    value = min(bounds.upperBound, max(bounds.lowerBound, defaultValue))
+                    onEndEdit?()
+                }
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 2.5)
                         .onChanged { gesture in
                             if !isDragging {
                                 isDragging = true
@@ -423,7 +611,7 @@ public struct Slider: View {
                             }
                             let rawU = Double((gesture.location.x - thumbW * 0.5) / travel)
                             let clampedU = min(1.0, max(0.0, rawU))
-                            value = range.lowerBound + clampedU * (range.upperBound - range.lowerBound)
+                            value = mapping.fromNormalized(clampedU)
                         }
                         .onEnded { _ in
                             if isDragging {
@@ -432,447 +620,17 @@ public struct Slider: View {
                             }
                         }
                 )
-                .onTapGesture(count: 2) {
-                    onBeginEdit?()
-                    value = min(range.upperBound, max(range.lowerBound, defaultValue))
-                    onEndEdit?()
-                }
             }
             .frame(height: 16)
         }
-    }
-}
-
-// MARK: - Illuminated Tab Pill & Hardware Push Button
-
-public struct TabButton: View {
-    public let title: String
-    public let isSelected: Bool
-    public var accent: Color?
-    public var accentRole: AccentRole
-    public let action: () -> Void
-
-    @Environment(\.instrumentTheme) private var theme
-
-    public init(
-        title: String,
-        isSelected: Bool,
-        accent: Color? = nil,
-        accentRole: AccentRole = .primary,
-        action: @escaping () -> Void
-    ) {
-        self.title = title
-        self.isSelected = isSelected
-        self.accent = accent
-        self.accentRole = accentRole
-        self.action = action
-    }
-
-    public var body: some View {
-        let s = theme.surface
-        let activeAccent = accent ?? s.color(for: accentRole)
-        SwiftUI.Button(action: action) {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(isSelected ? activeAccent : Color.white.opacity(0.16))
-                    .frame(width: 4.5, height: 4.5)
-                    .shadow(color: isSelected ? activeAccent.opacity(0.8) : .clear, radius: 2.5)
-                Text(title)
-                    .font(.system(size: 10, weight: isSelected ? .bold : .medium, design: s.labelFontDesign))
-                    .foregroundStyle(isSelected ? s.primaryText : s.primaryText.opacity(0.65))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: s.controlCornerRadius)
-                    .fill(
-                        isSelected
-                            ? LinearGradient(
-                                colors: [activeAccent.opacity(0.26), activeAccent.opacity(0.10)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            : LinearGradient(
-                                colors: [Color.white.opacity(0.05), Color.black.opacity(0.25)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: s.controlCornerRadius)
-                    .strokeBorder(
-                        isSelected ? activeAccent.opacity(0.75) : Color.white.opacity(0.10),
-                        lineWidth: 0.8
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-    }
-}
-
-public struct PushButton: View {
-    public let title: String
-    public var icon: String?
-    public var accent: Color?
-    public var accentRole: AccentRole
-    public var prominent: Bool
-    public var disabled: Bool
-    public let action: () -> Void
-
-    @Environment(\.instrumentTheme) private var theme
-
-    public init(
-        _ title: String,
-        icon: String? = nil,
-        accent: Color? = nil,
-        accentRole: AccentRole = .primary,
-        prominent: Bool = false,
-        disabled: Bool = false,
-        action: @escaping () -> Void
-    ) {
-        self.title = title
-        self.icon = icon
-        self.accent = accent
-        self.accentRole = accentRole
-        self.prominent = prominent
-        self.disabled = disabled
-        self.action = action
-    }
-
-    public var body: some View {
-        let s = theme.surface
-        let activeAccent = accent ?? s.color(for: accentRole)
-        SwiftUI.Button(action: action) {
-            HStack(spacing: 4) {
-                if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 9.5, weight: .bold))
-                }
-                if !title.isEmpty {
-                    Text(title)
-                        .font(.system(size: 10, weight: .semibold, design: s.labelFontDesign))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            .foregroundStyle(
-                disabled
-                    ? Color.white.opacity(0.25)
-                    : (prominent ? Color.black : s.primaryText.opacity(0.88))
-            )
-            .padding(.horizontal, title.isEmpty ? 7 : 8.5)
-            .padding(.vertical, 4.5)
-            .background(
-                RoundedRectangle(cornerRadius: s.controlCornerRadius)
-                    .fill(
-                        prominent && !disabled
-                            ? LinearGradient(
-                                colors: [s.highlightBright, s.primaryAccent],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            : LinearGradient(
-                                colors: [Color(white: 0.16), Color(white: 0.08)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: s.controlCornerRadius)
-                    .strokeBorder(
-                        prominent
-                            ? s.highlightBright.opacity(0.9)
-                            : activeAccent.opacity(disabled ? 0.10 : 0.35),
-                        lineWidth: 0.8
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .disabled(disabled)
-    }
-}
-
-public struct MenuLabel: View {
-    public let text: String
-    public var icon: String?
-    public var accent: Color?
-    public var accentRole: AccentRole
-
-    @Environment(\.instrumentTheme) private var theme
-
-    public init(
-        _ text: String,
-        icon: String? = nil,
-        accent: Color? = nil,
-        accentRole: AccentRole = .primary
-    ) {
-        self.text = text
-        self.icon = icon
-        self.accent = accent
-        self.accentRole = accentRole
-    }
-
-    public var body: some View {
-        let s = theme.surface
-        let activeAccent = accent ?? s.color(for: accentRole)
-        HStack(spacing: 4) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(activeAccent)
-            }
-            Text(text)
-                .font(.system(size: 9.5, weight: .semibold, design: s.labelFontDesign))
-                .foregroundStyle(s.primaryText.opacity(0.92))
-                .lineLimit(1)
-            Spacer(minLength: 2)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(activeAccent)
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 24)
-        .background(s.recessedWell, in: RoundedRectangle(cornerRadius: s.controlCornerRadius))
-        .overlay(
-            RoundedRectangle(cornerRadius: s.controlCornerRadius)
-                .strokeBorder(activeAccent.opacity(0.36), lineWidth: 0.75)
-        )
-    }
-}
-
-// MARK: - Continuous / Toggle Pedal & Performance Wheel Controls
-
-public struct Pedal: View {
-    public let name: String
-    @Binding public var value: Double
-    public var isToggleOnly: Bool
-    public var showValueAlways: Bool
-    public var compact: Bool
-
-    @Environment(\.instrumentTheme) private var theme
-    @State private var dragStart: Double?
-
-    public init(
-        name: String,
-        value: Binding<Double>,
-        isToggleOnly: Bool = false,
-        showValueAlways: Bool = false,
-        compact: Bool = false
-    ) {
-        self.name = name
-        self._value = value
-        self.isToggleOnly = isToggleOnly
-        self.showValueAlways = showValueAlways
-        self.compact = compact
-    }
-
-    public var body: some View {
-        let s = theme.surface
-        let pillWidth: CGFloat = compact
-            ? (showValueAlways ? 33 : 26)
-            : (showValueAlways ? 38 : 32)
-        HStack(spacing: compact ? 4 : 5) {
-            Text(name.uppercased())
-                .font(.system(size: compact ? 8.0 : 8.5, weight: .bold, design: s.headerFontDesign))
-                .tracking(compact ? 0.35 : 0.6)
-                .foregroundStyle(value > 0.05 ? s.highlightBright : s.primaryText.opacity(0.58))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-
-            ZStack {
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: value > 0.05
-                                ? [s.pedalActiveTop, s.pedalActiveMid, s.pedalActiveBottom]
-                                : [s.pedalIdleTop, s.pedalIdleBottom],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: pillWidth, height: 15)
-                    .scaleEffect(y: 1.0 - 0.14 * value)
-                    .shadow(color: value > 0.05 ? s.primaryAccent.opacity(0.55) : .black.opacity(0.5), radius: 3, y: 1)
-
-                if !isToggleOnly && (showValueAlways || (value > 0.02 && value < 0.98)) {
-                    Text(String(format: "%.0f%%", value * 100))
-                        .font(.system(size: compact ? 7.0 : 7.5, weight: .bold, design: s.readoutFontDesign))
-                        .foregroundStyle(value > 0.05 ? .black : s.primaryText.opacity(0.85))
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                value = (value > 0.3) ? 0.0 : 1.0
-            }
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { g in
-                        guard !isToggleOnly else { return }
-                        if dragStart == nil { dragStart = value }
-                        if let st = dragStart {
-                            value = max(0.0, min(1.0, st + Double(-g.translation.height / 45.0)))
-                        }
-                    }
-                    .onEnded { _ in dragStart = nil }
-            )
-        }
-        .padding(.horizontal, compact ? 5.5 : 7)
-        .padding(.vertical, 3)
-        .background(s.recessedWell, in: Capsule())
-        .overlay(Capsule().strokeBorder(s.borderHairline, lineWidth: 0.7))
-    }
-}
-
-public struct Wheel: View {
-    public let label: String
-    @Binding public var value: Double
-    public let isBipolar: Bool
-    public var springReturn: Bool
-    public var accent: Color?
-    public var width: CGFloat
-
-    @Environment(\.instrumentTheme) private var theme
-
-    public init(
-        label: String,
-        value: Binding<Double>,
-        isBipolar: Bool,
-        springReturn: Bool = false,
-        accent: Color? = nil,
-        width: CGFloat = 74
-    ) {
-        self.label = label
-        self._value = value
-        self.isBipolar = isBipolar
-        self.springReturn = springReturn
-        self.accent = accent
-        self.width = width
-    }
-
-    public var body: some View {
-        let s = theme.surface
-        let activeAccent = accent ?? s.primaryAccent
-        HStack(spacing: 5) {
-            Text(label)
-                .font(.system(size: 8.5, weight: .bold, design: s.headerFontDesign))
-                .tracking(0.5)
-                .foregroundStyle(s.primaryText.opacity(0.75))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-
-            GeometryReader { geo in
-                let norm01 = isBipolar ? (0.5 * (max(-1.0, min(1.0, value)) + 1.0)) : max(0.0, min(1.0, value))
-                let thumbW: CGFloat = 11
-                let usableW = max(1, geo.size.width - thumbW - 4)
-                let thumbX = 2 + CGFloat(norm01) * usableW
-
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.black.opacity(0.75))
-
-                    if isBipolar {
-                        let midX = geo.size.width * 0.5
-                        let curX = thumbX + thumbW * 0.5
-                        Rectangle()
-                            .fill(activeAccent.opacity(0.42))
-                            .frame(width: abs(curX - midX), height: geo.size.height - 4)
-                            .offset(x: min(midX, curX))
-
-                        Rectangle()
-                            .fill(s.primaryAccent.opacity(0.45))
-                            .frame(width: 1, height: geo.size.height - 2)
-                            .offset(x: midX)
-                    } else {
-                        Capsule()
-                            .fill(activeAccent.opacity(0.38))
-                            .frame(width: max(4, thumbX + thumbW * 0.5), height: geo.size.height - 4)
-                            .padding(.leading, 2)
-                    }
-
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(
-                            LinearGradient(
-                                colors: [s.pedalActiveTop, s.pedalActiveMid, s.pedalActiveBottom],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(width: thumbW, height: geo.size.height - 3)
-                        .shadow(color: .black.opacity(0.6), radius: 1.5, x: 0, y: 1)
-                        .offset(x: thumbX)
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { g in
-                            let u = max(0.0, min(1.0, Double(g.location.x / max(1.0, geo.size.width))))
-                            value = isBipolar ? (2.0 * u - 1.0) : u
-                        }
-                        .onEnded { _ in
-                            if springReturn {
-                                value = 0.0
-                            }
-                        }
-                )
-                .onTapGesture(count: 2) {
-                    value = 0.0
-                }
-            }
-            .frame(width: width, height: 15)
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(s.recessedWell, in: Capsule())
-        .overlay(Capsule().strokeBorder(s.borderHairline, lineWidth: 0.7))
-    }
-}
-
-// MARK: - Compact Signal / Gain-Reduction Meter
-
-public struct SignalMeter: View {
-    public let value: Double
-    public var isBipolar: Bool
-    public var accent: Color?
-
-    @Environment(\.instrumentTheme) private var theme
-
-    public init(value: Double, isBipolar: Bool = false, accent: Color? = nil) {
-        self.value = value
-        self.isBipolar = isBipolar
-        self.accent = accent
-    }
-
-    public var body: some View {
-        let s = theme.surface
-        let barColor = accent ?? s.primaryAccent
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(s.recessedWell)
-                if isBipolar {
-                    let mid = geo.size.width * 0.5
-                    let span = CGFloat(max(-1.0, min(1.0, value))) * mid
-                    Rectangle()
-                        .fill(barColor)
-                        .frame(width: max(1.5, abs(span)), height: geo.size.height - 4)
-                        .offset(x: span >= 0 ? mid : (mid + span))
-                    Rectangle()
-                        .fill(s.primaryAccent.opacity(0.5))
-                        .frame(width: 1, height: geo.size.height)
-                        .offset(x: mid)
-                } else {
-                    let w = CGFloat(max(0.0, min(1.0, value))) * (geo.size.width - 4)
-                    Capsule()
-                        .fill(barColor)
-                        .frame(width: max(2, w), height: geo.size.height - 4)
-                        .padding(.leading, 2)
-                }
-            }
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title.isEmpty ? "Slider" : title)
+        .accessibilityValue(valueText.isEmpty ? String(format: "%.2f", value) : valueText)
+        .accessibilityAdjustableAction { direction in
+            onBeginEdit?()
+            let delta = (direction == .increment) ? 0.05 : -0.05
+            value = mapping.fromNormalized(min(1.0, max(0.0, normalized + delta)))
+            onEndEdit?()
         }
     }
 }

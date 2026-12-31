@@ -168,7 +168,7 @@ public struct MIDIMapBadge: View {
                 Capsule().strokeBorder(theme.surface.highlightBright, lineWidth: 1)
             }
         }
-        .contentShape(Rectangle())
+        .touchHitSlop(horizontal: 6, vertical: 10)
     }
 
     public var body: some View {
@@ -437,7 +437,8 @@ private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescript
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
-            .focusEffectDisabled()
+            .touchHitSlop(horizontal: 8, vertical: 10)
+            .instrumentFocusRing(cornerRadius: 12, accent: accent)
             .accessibilityLabel(route.isEnabled ? "Disable mapping" : "Enable mapping")
 
             Menu {
@@ -460,7 +461,10 @@ private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescript
                     .frame(width: 170)
             }
             .buttonStyle(.plain)
-            .focusEffectDisabled()
+            .touchHitSlop(vertical: 10)
+            .instrumentFocusRing(cornerRadius: s.controlCornerRadius, accent: accent)
+            .accessibilityLabel("Modulation source")
+            .accessibilityValue(route.source.displayName)
 
             switch (showsLearnColumn, showsLearnButton) {
             case (false, _):
@@ -496,7 +500,10 @@ private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescript
                     )
             }
             .buttonStyle(.plain)
-            .focusEffectDisabled()
+            .touchHitSlop(vertical: 10)
+            .instrumentFocusRing(cornerRadius: s.controlCornerRadius, accent: accent)
+            .accessibilityLabel("Modulation curve")
+            .accessibilityValue(route.polarity.label)
 
             SignalMeter(value: shaped, isBipolar: route.polarity == .bipolar, accent: accent)
                 .frame(width: 50, height: 14)
@@ -528,7 +535,10 @@ private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescript
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.plain)
-                .focusEffectDisabled()
+                .touchHitSlop(vertical: 10)
+                .instrumentFocusRing(cornerRadius: s.controlCornerRadius, accent: accent)
+                .accessibilityLabel("Modulation destination")
+                .accessibilityValue(route.destination.displayName)
             }
 
             HStack(spacing: 6) {
@@ -548,6 +558,8 @@ private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescript
                     onBeginEdit: onBeginEdit
                 )
                 .frame(width: 62)
+                .accessibilityLabel("\(route.destination.displayName) modulation depth")
+                .accessibilityValue(route.destination.formatAmount(route.amount))
 
                 Text(route.destination.formatAmount(route.amount))
                     .font(.system(size: 9.5, weight: .bold, design: s.readoutFontDesign))
@@ -565,7 +577,8 @@ private struct ModulationRouteRow<Destination: MIDIModulationDestinationDescript
                     .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
-            .focusEffectDisabled()
+            .touchHitSlop(horizontal: 10, vertical: 10)
+            .instrumentFocusRing(cornerRadius: s.controlCornerRadius, accent: accent)
             .accessibilityLabel("Remove mapping")
         }
         .padding(.horizontal, 8)
