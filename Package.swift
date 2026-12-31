@@ -20,9 +20,9 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/ars-tools/muce", branch: "release"),
-        .package(url: "https://github.com/ars-tools/muse", branch: "experimental"),
-        .package(url: "https://github.com/ars-tools/muge.git", branch: "experimental"),
-        .package(url: "https://github.com/ars-tools/mute.git", branch: "experimental"),
+        .package(url: "https://github.com/ars-tools/muse", branch: "release"),
+        .package(url: "https://github.com/ars-tools/muge.git", branch: "release"),
+        .package(url: "https://github.com/ars-tools/mute.git", branch: "release"),
     ],
     targets: [
         .target(

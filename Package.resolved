@@ -1,5 +1,5 @@
 {
-  "originHash" : "92a12333cc854214e2994c9b97ab61e5af90df40dbe6f1fcd2927b1d01c40341",
+  "originHash" : "b61df6f614bc88eb361ec25c9e72c74a4a561e9b80965cd367622d1bedf4b679",
   "pins" : [
     {
       "identity" : "fcikernel",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ars-tools/muge.git",
       "state" : {
-        "branch" : "experimental",
-        "revision" : "235e2bda3de0051b366fa9acc31916181eaf0095"
+        "branch" : "release",
+        "revision" : "83e66b62990f3436b112096b2a86690deea35ee8"
       }
     },
     {
@@ -33,7 +33,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ars-tools/muse",
       "state" : {
-        "branch" : "experimental",
+        "branch" : "release",
         "revision" : "7452adf11fd098b00c478e21c903cf0fc5b6ea57"
       }
     },
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ars-tools/mute.git",
       "state" : {
-        "branch" : "experimental",
-        "revision" : "cf9e82ae0a58524aae4d9da2fbdcfe04f1dce707"
+        "branch" : "release",
+        "revision" : "297c00640b9349b7c2582c0f489d4999202a24a0"
       }
     }
   ],
