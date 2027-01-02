@@ -189,5 +189,8 @@ public struct PerformanceDeck<LeadingControls: View, CenterReadout: View>: View 
             .padding(.horizontal, 16)
             .padding(.vertical, 5.5)
         }
+        #if os(iOS)
+        .defersSystemGestures(on: .bottom)
+        #endif
     }
 }

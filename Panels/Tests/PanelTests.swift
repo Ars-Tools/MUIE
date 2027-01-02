@@ -723,4 +723,65 @@ struct PanelTests {
         #expect(mapper.heldNotes.isEmpty && notesOff == [67])
     }
     #endif
+
+    @Test("KeyboardTouchTracker supports zero-latency touch-down, polyphonic chords, glissando, and reference-counted release")
+    func multiTouchKeyboardTracker() throws {
+        let slots = KeyboardLayout.computeSlots(
+            size: CGSize(width: 1_200, height: 120),
+            midiRange: 21...108,
+            baseMIDI: 21,
+            topInset: 6.0
+        )
+        func centerOfMIDI(_ midi: Int) throws -> CGPoint {
+            let slot = try #require(slots.first(where: { $0.midi == midi }))
+            return CGPoint(x: slot.rect.midX, y: slot.rect.maxY - 12.0)
+        }
+
+        var tracker = KeyboardTouchTracker<Int>()
+        var events: [String] = []
+        let recordOn: (Int, Double) -> Void = { midi, _ in events.append("on:\(midi)") }
+        let recordOff: (Int) -> Void = { midi in events.append("off:\(midi)") }
+
+        // 1. Immediate touch-down Note-On (before any movement or lift) + multi-touch C-major triad (60, 64, 67).
+        tracker.updateTouch(1, at: try centerOfMIDI(60), slots: slots, onNoteOn: recordOn, onNoteOff: recordOff)
+        #expect(events == ["on:60"] && tracker.activeMIDIs == [60])
+
+        tracker.updateTouch(2, at: try centerOfMIDI(64), slots: slots, onNoteOn: recordOn, onNoteOff: recordOff)
+        tracker.updateTouch(3, at: try centerOfMIDI(67), slots: slots, onNoteOn: recordOn, onNoteOff: recordOff)
+        #expect(events == ["on:60", "on:64", "on:67"] && tracker.activeMIDIs == [60, 64, 67])
+
+        // 2. Lifting one finger (E4 = 64) releases only 64 while C4 and G4 keep sounding.
+        tracker.endTouch(2, onNoteOff: recordOff)
+        #expect(events.last == "off:64" && tracker.activeMIDIs == [60, 67])
+
+        // 3. Per-finger glissando + shared-key reference counting:
+        // Slide finger 3 from G4 (67) -> F4 (65) -> C4 (60, already held by finger 1!).
+        events.removeAll()
+        tracker.updateTouch(3, at: try centerOfMIDI(65), slots: slots, onNoteOn: recordOn, onNoteOff: recordOff)
+        #expect(events == ["off:67", "on:65"] && tracker.activeMIDIs == [60, 65])
+
+        events.removeAll()
+        tracker.updateTouch(3, at: try centerOfMIDI(60), slots: slots, onNoteOn: recordOn, onNoteOff: recordOff)
+        // Must release 65 and NOT re-trigger Note-On for already-sounding 60.
+        #expect(events == ["off:65"] && tracker.activeMIDIs == [60])
+
+        // Lifting finger 1 must NOT cut off 60 while finger 3 still holds 60; lifting finger 3 releases 60.
+        events.removeAll()
+        tracker.endTouch(1, onNoteOff: recordOff)
+        #expect(events.isEmpty && tracker.activeMIDIs == [60])
+
+        tracker.endTouch(3, onNoteOff: recordOff)
+        #expect(events == ["off:60"] && tracker.activeMIDIs.isEmpty)
+
+        // 4. Sliding outside bounds and releaseAll cleanup.
+        events.removeAll()
+        tracker.updateTouch(4, at: try centerOfMIDI(72), slots: slots, onNoteOn: recordOn, onNoteOff: recordOff)
+        tracker.updateTouch(5, at: try centerOfMIDI(76), slots: slots, onNoteOn: recordOn, onNoteOff: recordOff)
+        tracker.updateTouch(4, at: CGPoint(x: -20, y: -20), slots: slots, onNoteOn: recordOn, onNoteOff: recordOff)
+        #expect(events == ["on:72", "on:76", "off:72"] && tracker.activeMIDIs == [76])
+
+        events.removeAll()
+        tracker.releaseAll(onNoteOff: recordOff)
+        #expect(events == ["off:76"] && tracker.activeMIDIs.isEmpty)
+    }
 }

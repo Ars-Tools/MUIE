@@ -5,6 +5,9 @@
 
 import Style
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Chromatic Piano Key Slot & Shared 1:1 Horizontal Grid Geometry
 
@@ -170,6 +173,186 @@ public struct CabinetCheekblock: View {
     }
 }
 
+// MARK: - Multi-Touch Polyphonic Key Tracker & UIKit Zero-Latency Touch Overlay
+
+/// Reference-counted touch-to-MIDI state machine supporting simultaneous multi-touch chords
+/// and independent per-finger glissando without duplicate Note-On or premature Note-Off events.
+struct KeyboardTouchTracker<TouchID: Hashable & Sendable>: Sendable, Equatable {
+    private(set) var midiByTouch: [TouchID: Int] = [:]
+
+    var activeMIDIs: Set<Int> {
+        Set(midiByTouch.values)
+    }
+
+    mutating func updateTouch(
+        _ id: TouchID,
+        at point: CGPoint,
+        slots: [KeySlot],
+        onNoteOn: (Int, Double) -> Void,
+        onNoteOff: (Int) -> Void
+    ) {
+        if let hit = KeyboardLayout.hitTestKey(at: point, slots: slots) {
+            let relY = Double((point.y - hit.rect.minY) / max(1.0, hit.rect.height))
+            let clampedHit = max(0.12, min(1.0, relY))
+            let previousMIDI = midiByTouch[id]
+            guard previousMIDI != hit.midi else { return }
+
+            midiByTouch[id] = hit.midi
+            if let prev = previousMIDI, !midiByTouch.values.contains(prev) {
+                onNoteOff(prev)
+            }
+            var holders = 0
+            for held in midiByTouch.values where held == hit.midi {
+                holders += 1
+            }
+            if holders == 1 {
+                onNoteOn(hit.midi, clampedHit)
+            }
+        } else {
+            endTouch(id, onNoteOff: onNoteOff)
+        }
+    }
+
+    mutating func endTouch(_ id: TouchID, onNoteOff: (Int) -> Void) {
+        guard let prev = midiByTouch.removeValue(forKey: id) else { return }
+        if !midiByTouch.values.contains(prev) {
+            onNoteOff(prev)
+        }
+    }
+
+    mutating func releaseAll(onNoteOff: (Int) -> Void) {
+        guard !midiByTouch.isEmpty else { return }
+        let uniqueHeld = Set(midiByTouch.values)
+        midiByTouch.removeAll()
+        for midi in uniqueHeld {
+            onNoteOff(midi)
+        }
+    }
+}
+
+#if canImport(UIKit)
+@MainActor
+private final class MultiTouchKeyboardUIView: UIView {
+    var slots: [KeySlot] = []
+    var onNoteOn: (Int, Double) -> Void = { _, _ in }
+    var onNoteOff: (Int) -> Void = { _ in }
+    var onActiveMIDIsChanged: (Set<Int>) -> Void = { _ in }
+
+    private var tracker = KeyboardTouchTracker<ObjectIdentifier>()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isMultipleTouchEnabled = true
+        isExclusiveTouch = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let before = tracker.activeMIDIs
+        for touch in touches {
+            tracker.updateTouch(
+                ObjectIdentifier(touch),
+                at: touch.location(in: self),
+                slots: slots,
+                onNoteOn: onNoteOn,
+                onNoteOff: onNoteOff
+            )
+        }
+        syncActiveMIDIs(previous: before)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let before = tracker.activeMIDIs
+        for touch in touches {
+            tracker.updateTouch(
+                ObjectIdentifier(touch),
+                at: touch.location(in: self),
+                slots: slots,
+                onNoteOn: onNoteOn,
+                onNoteOff: onNoteOff
+            )
+        }
+        syncActiveMIDIs(previous: before)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let before = tracker.activeMIDIs
+        for touch in touches {
+            tracker.endTouch(ObjectIdentifier(touch), onNoteOff: onNoteOff)
+        }
+        syncActiveMIDIs(previous: before)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let before = tracker.activeMIDIs
+        for touch in touches {
+            tracker.endTouch(ObjectIdentifier(touch), onNoteOff: onNoteOff)
+        }
+        syncActiveMIDIs(previous: before)
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil, !tracker.activeMIDIs.isEmpty {
+            tracker.releaseAll(onNoteOff: onNoteOff)
+            let notify = onActiveMIDIsChanged
+            Task { @MainActor in
+                notify([])
+            }
+        }
+    }
+
+    func releaseAllForDismantle() {
+        tracker.releaseAll(onNoteOff: onNoteOff)
+    }
+
+    private func syncActiveMIDIs(previous: Set<Int>) {
+        let current = tracker.activeMIDIs
+        if current != previous {
+            onActiveMIDIsChanged(current)
+        }
+    }
+}
+
+private struct MultiTouchKeyboardOverlay: UIViewRepresentable {
+    var slots: [KeySlot]
+    var onNoteOn: (Int, Double) -> Void
+    var onNoteOff: (Int) -> Void
+    var onActiveMIDIsChanged: (Set<Int>) -> Void
+
+    func makeUIView(context: Context) -> MultiTouchKeyboardUIView {
+        let view = MultiTouchKeyboardUIView(frame: .zero)
+        applyBindings(to: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: MultiTouchKeyboardUIView, context: Context) {
+        applyBindings(to: uiView)
+    }
+
+    static func dismantleUIView(_ uiView: MultiTouchKeyboardUIView, coordinator: ()) {
+        uiView.releaseAllForDismantle()
+    }
+
+    private func applyBindings(to uiView: MultiTouchKeyboardUIView) {
+        uiView.slots = slots
+        uiView.onNoteOn = onNoteOn
+        uiView.onNoteOff = onNoteOff
+        uiView.onActiveMIDIsChanged = onActiveMIDIsChanged
+    }
+}
+#endif
+
 // MARK: - Playable 3D Sculpted Virtual Piano Keyboard
 
 public struct Keyboard: View {
@@ -183,7 +366,7 @@ public struct Keyboard: View {
     public let onNoteOff: (Int) -> Void
 
     @Environment(\.instrumentTheme) private var theme
-    @State private var activeDragMIDI: Int?
+    @State private var activeTouchMIDIs: Set<Int> = []
 
     public init(
         midiRange: ClosedRange<Int> = 21...108,
@@ -219,7 +402,7 @@ public struct Keyboard: View {
                     baseMIDI: baseMIDI,
                     topInset: 6.0
                 )
-                Canvas { context, size in
+                let canvas = Canvas { context, size in
                     context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(s.canvasBackground))
 
                     // Woven felt rail + subtle metallic hairline along top
@@ -228,7 +411,7 @@ public struct Keyboard: View {
 
                     // 1. Sculpted Ivory White Keys
                     for k in keys where !k.isBlack {
-                        let isDown = (keyDownMask.indices.contains(k.keyIndex) && keyDownMask[k.keyIndex]) || (activeDragMIDI == k.midi)
+                        let isDown = (keyDownMask.indices.contains(k.keyIndex) && keyDownMask[k.keyIndex]) || activeTouchMIDIs.contains(k.midi)
                         let isSelected = (selectedKeyIndex == k.keyIndex)
                         let energy = keyEnergies.indices.contains(k.keyIndex) ? Double(keyEnergies[k.keyIndex]) : 0.0
                         let glow = min(1.0, log2(1.0 + energy * 80_000.0) * 0.22)
@@ -326,7 +509,7 @@ public struct Keyboard: View {
 
                     // 2. 3D Sculpted Ebony Sharp Keys
                     for k in keys where k.isBlack {
-                        let isDown = (keyDownMask.indices.contains(k.keyIndex) && keyDownMask[k.keyIndex]) || (activeDragMIDI == k.midi)
+                        let isDown = (keyDownMask.indices.contains(k.keyIndex) && keyDownMask[k.keyIndex]) || activeTouchMIDIs.contains(k.midi)
                         let isSelected = (selectedKeyIndex == k.keyIndex)
                         let energy = keyEnergies.indices.contains(k.keyIndex) ? Double(keyEnergies[k.keyIndex]) : 0.0
                         let glow = min(1.0, log2(1.0 + energy * 80_000.0) * 0.26)
@@ -382,37 +565,55 @@ public struct Keyboard: View {
                         )
                     }
                 }
-                .gesture(
+                #if canImport(UIKit)
+                canvas.overlay {
+                    MultiTouchKeyboardOverlay(
+                        slots: keys,
+                        onNoteOn: onNoteOn,
+                        onNoteOff: onNoteOff,
+                        onActiveMIDIsChanged: { activeTouchMIDIs = $0 }
+                    )
+                }
+                #else
+                canvas.gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             if let hit = KeyboardLayout.hitTestKey(at: value.location, slots: keys) {
                                 let relY = Double((value.location.y - hit.rect.minY) / max(1.0, hit.rect.height))
                                 let clampedHit = max(0.12, min(1.0, relY))
-                                if activeDragMIDI != hit.midi {
-                                    if let prev = activeDragMIDI {
+                                if !activeTouchMIDIs.contains(hit.midi) || activeTouchMIDIs.count != 1 {
+                                    for prev in activeTouchMIDIs where prev != hit.midi {
                                         onNoteOff(prev)
                                     }
-                                    activeDragMIDI = hit.midi
-                                    onNoteOn(hit.midi, clampedHit)
+                                    if !activeTouchMIDIs.contains(hit.midi) {
+                                        onNoteOn(hit.midi, clampedHit)
+                                    }
+                                    activeTouchMIDIs = [hit.midi]
                                 }
-                            } else if let prev = activeDragMIDI {
-                                onNoteOff(prev)
-                                activeDragMIDI = nil
+                            } else if !activeTouchMIDIs.isEmpty {
+                                for prev in activeTouchMIDIs {
+                                    onNoteOff(prev)
+                                }
+                                activeTouchMIDIs.removeAll()
                             }
                         }
                         .onEnded { _ in
-                            if let prev = activeDragMIDI {
+                            for prev in activeTouchMIDIs {
                                 onNoteOff(prev)
-                                activeDragMIDI = nil
                             }
+                            activeTouchMIDIs.removeAll()
                         }
                 )
+                #endif
             }
 
             if cheekWidth > 0 {
                 CabinetCheekblock(width: cheekWidth)
             }
         }
+        #if os(iOS)
+        .defersSystemGestures(on: .bottom)
+        #endif
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Piano Keyboard")
         .accessibilityValue("\(midiRange.count) keys")
